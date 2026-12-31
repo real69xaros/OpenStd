@@ -61,8 +61,8 @@ OPTIONS = (
     O("lighting", "Γραφικά", "Ζωντανός φωτισμός", "Κλειστό: ο φωτισμός δεν ανανεώνεται", True, True),
     O("dpi_quality", "Γραφικά", "Ίδια ποιότητα σε μεγέθυνση οθόνης", "Κρατά την ποιότητα όταν η οθόνη έχει scale", False, False),
     # performance
-    O("background_fps", "Απόδοση", "FPS στο παρασκήνιο", "Όταν κοιτάς άλλο παράθυρο. 0 = χωρίς όριο. Το Studio χαμηλά αφήνει την κάρτα στο παιχνίδι",
-      60, 5, range=(0, 240, 1)),
+    O("background_fps", "Απόδοση", "FPS στο παρασκήνιο", "Ισχύει όποτε κάνεις κλικ σε άλλο παράθυρο, ακόμα κι αν βλέπεις το παιχνίδι σε δεύτερη οθόνη. 0 = χωρίς όριο",
+      120, 5, range=(0, 240, 1)),
     O("cpu_weight", "Απόδοση", "Προτεραιότητα επεξεργαστή", "Ποιος κερδίζει όταν τρέχουν μαζί. 100 = κανονική", 400, 60, range=(1, 1000, 10)),
     O("main_core", "Απόδοση", "Πυρήνας για το κύριο thread", "Κρατά έναν γρήγορο πυρήνα μόνο για το παιχνίδι",
       "auto", "off", {"auto": "Αυτόματα", "1": "Πάντα", "off": "Όχι"}),
@@ -71,10 +71,10 @@ OPTIONS = (
     O("fast_mix", "Απόδοση", "Γρήγορα shaders", "Λίγο λιγότερη ακρίβεια στα χρώματα για πιο γρήγορα shaders", True, True),
     O("gamemode", "Απόδοση", "GameMode", "Ζητά από το σύστημα μέγιστη απόδοση", True, False),
     # memory
-    O("trim", "Μνήμη", "Αυτόματος καθαρισμός RAM", "Συμπιέζει μνήμη που δεν χρησιμοποιείται", False, True, live=True),
+    O("trim", "Μνήμη", "Αυτόματος καθαρισμός RAM", "Συμπιέζει μνήμη που δεν χρησιμοποιείται. Περιμένει όσο παίζεις, εκτός αν τελειώνει η RAM", False, True, live=True),
     O("trim_mb", "Μνήμη", "Όριο RAM (MB)", "Ο καθαρισμός ξεκινά πάνω από αυτό", 4000, 2500, range=(1500, 12000, 250), live=True),
     O("fast_free", "Μνήμη", "Άμεση επιστροφή μνήμης", "Δίνει πίσω τη μνήμη μόλις ελευθερωθεί", False, True),
-    O("huge_pages", "Μνήμη", "Μεγάλες σελίδες μνήμης", "Ίσως λίγο πιο γρήγορα, αλλά πιάνει περισσότερη RAM", False, False),
+    O("huge_pages", "Μνήμη", "Μεγάλες σελίδες μνήμης", "Πιάνει περισσότερη RAM και μπορεί να φέρει μικρά κολλήματα", False, False),
     O("script_analysis", "Μνήμη", "Script Analysis", "Δείχνει λάθη στον κώδικα. Σε places με χιλιάδες scripts τρώει πολλά GB", None, False),
     # window
     O("titlebar", "Παράθυρο", "Μπάρα τίτλου", "Ποιος σχεδιάζει την μπάρα του παραθύρου",
@@ -94,17 +94,17 @@ BY_KEY = {o.key: o for o in OPTIONS}
 PRESETS = {
     "Μέγιστα FPS": {
         "player": dict(render_scale=50, upscaler="sgsr-ed", presentation="mailbox", fps_cap=0, frame_generation=0, quality=1, textures=0,
-                       mesh=0, msaa=1, grass=False, sky=False, lighting=True, background_fps=30, main_core="1", huge_pages=True, gamemode=True),
+                       mesh=0, msaa=1, grass=False, sky=False, lighting=True, background_fps=120, main_core="1", huge_pages=False, gamemode=True),
         "studio": dict(quality=1, textures=1, mesh=-1, msaa=1, grass=False, sky=False, background_fps=5, presentation="fifo", trim=True, trim_mb=2000),
     },
     "Ισορροπία": {
         "player": dict(render_scale=70, upscaler="sgsr-ed", presentation="mailbox", fps_cap=0, frame_generation=0, quality=4, textures=1,
-                       mesh=-1, msaa=1, grass=False, sky=True, lighting=True, background_fps=30, main_core="auto", huge_pages=False, gamemode=True),
+                       mesh=-1, msaa=1, grass=False, sky=True, lighting=True, background_fps=120, main_core="auto", huge_pages=False, gamemode=True),
         "studio": dict(quality=3, textures=1, mesh=-1, msaa=1, grass=False, sky=True, background_fps=10, presentation="fifo", trim=True, trim_mb=2500),
     },
     "Ποιότητα": {
         "player": dict(render_scale=100, presentation="mailbox", fps_cap=0, frame_generation=0, quality=0, textures=-1,
-                       mesh=-1, msaa=0, grass=True, sky=True, lighting=True, background_fps=60, main_core="auto", huge_pages=False, gamemode=True),
+                       mesh=-1, msaa=0, grass=True, sky=True, lighting=True, background_fps=120, main_core="auto", huge_pages=False, gamemode=True),
         "studio": dict(quality=0, textures=-1, mesh=-1, msaa=0, grass=True, sky=True, background_fps=30, presentation="fifo", trim=True, trim_mb=4000),
     },
 }

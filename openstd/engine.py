@@ -516,6 +516,14 @@ class Trimmer:
             self.reclaim(min(over, self.STEP_MB))
 
 
+def may_trim(product, low_mb=2000):
+    """Compressing Studio's memory keeps the processor busy, so while a game runs it waits until memory is short."""
+    if product == "player" or not running("player"):
+        return True
+    found = re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())
+    return bool(found) and int(found[1]) // 1024 < low_mb
+
+
 def swap_free():
     with open("/proc/meminfo") as f:
         return next((int(line.split()[1]) // 1024 for line in f if line.startswith("SwapFree:")), 0)
@@ -622,7 +630,8 @@ def run(product, link="", say=print):
                         trimmer = Trimmer(pid)
                     except (OSError, IndexError):
                         continue
-                trimmer.step(s.get(product, "trim_mb"))
+                if may_trim(product):
+                    trimmer.step(s.get(product, "trim_mb"))
     finally:
         lock_login(product)
         if s.keep_history and product == "player":

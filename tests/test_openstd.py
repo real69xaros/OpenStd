@@ -5,6 +5,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 from pathlib import Path
 
@@ -125,6 +126,20 @@ class UnpackTest(unittest.TestCase):
         self.assertEqual(engine.manifest(app), before)
         (app / "Contents/MacOS/A").write_text("2")
         self.assertNotEqual(engine.manifest(app), before)
+
+    def test_studio_is_not_trimmed_during_a_game(self):
+        with mock.patch.object(engine, "running", return_value=1):
+            self.assertFalse(engine.may_trim("studio", low_mb=0))
+            self.assertTrue(engine.may_trim("studio", low_mb=10**9))
+            self.assertTrue(engine.may_trim("player", low_mb=0))
+        with mock.patch.object(engine, "running", return_value=None):
+            self.assertTrue(engine.may_trim("studio", low_mb=0))
+
+    def test_presets_do_not_slow_a_visible_game(self):
+        from openstd.settings import PRESETS
+        for name, p in PRESETS.items():
+            self.assertGreaterEqual(p["player"]["background_fps"], 60, name)
+            self.assertFalse(p["player"]["huge_pages"], name)
 
 
 if __name__ == "__main__":
