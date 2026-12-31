@@ -44,9 +44,10 @@ OPTIONS = (
     O("render_scale", "Εικόνα", "Ανάλυση εικόνας (%)", "Το παιχνίδι ζωγραφίζει σε μικρότερη ανάλυση και η εικόνα μεγαλώνει. Δίνει τα περισσότερα FPS",
       100, 100, range=(25, 100, 5)),
     O("upscaler", "Εικόνα", "Μεγέθυνση εικόνας", "Ισχύει όταν η ανάλυση είναι κάτω από 100%",
-      "sgsr-ed", "sgsr-ed", {"sgsr-ed": "SGSR (ελαφρύ)", "ravu-ar": "RAVU (πιο καθαρό)"}),
+      "sgsr-ed", "sgsr-ed", {"sgsr-ed": "SGSR (ελαφρύ)", "ravu-ar": "RAVU (πιο καθαρό)", "none": "Απλή (πιο γρήγορη)"}),
     O("presentation", "Εικόνα", "Συγχρονισμός οθόνης", "Mailbox: πολλά FPS χωρίς σκίσιμο της εικόνας",
       "mailbox", "fifo", {"mailbox": "Mailbox", "immediate": "Χωρίς συγχρονισμό", "fifo": "VSync", "fifo_relaxed": "Adaptive VSync"}),
+    O("frame_queue", "Εικόνα", "Καρέ σε αναμονή", "Με λίγα, τα FPS κολλάνε σε πολλαπλάσιο των Hz της οθόνης. 0 = αυτόματα", 0, None, range=(0, 8, 1)),
     O("fps_cap", "Εικόνα", "Όριο FPS", "0 = χωρίς όριο. Στο Studio ισχύει όταν το κοιτάς", 0, 120, range=(0, 1000, 10)),
     O("frame_generation", "Εικόνα", "Παραγωγή καρέ (OpenFG)", "Βάζει ενδιάμεσα καρέ. Δείχνει πιο ομαλό, αλλά τρώει κάρτα και τα πραγματικά FPS πέφτουν",
       0, None, {0: "Κλειστή", 2: "2x", 3: "3x", 4: "4x"}),
@@ -69,7 +70,7 @@ OPTIONS = (
     O("memory_scout", "Απόδοση", "Πρόβλεψη μνήμης", "Φέρνει από πριν δεδομένα στον πυρήνα του παιχνιδιού (Intel)", True, False),
     O("recorder_thread", "Απόδοση", "Ξεχωριστό thread γραφικών", "Γράφει τις εντολές της κάρτας σε δικό του thread", True, True),
     O("fast_mix", "Απόδοση", "Γρήγορα shaders", "Λίγο λιγότερη ακρίβεια στα χρώματα για πιο γρήγορα shaders", True, True),
-    O("fast_wait", "Απόδοση", "Γρήγορη αναμονή threads", "Τα threads περιμένουν λίγο ξύπνια αντί να κοιμούνται. Ίσως περισσότερα FPS, αλλά δουλεύει πιο πολύ ο επεξεργαστής", False, False),
+    O("fast_wait", "Απόδοση", "Γρήγορη αναμονή threads", "Τα threads περιμένουν ξύπνια. Σε laptop με κοινό ρεύμα για επεξεργαστή και κάρτα μπορεί να ρίξει τα FPS", False, False),
     O("gamemode", "Απόδοση", "GameMode", "Ζητά από το σύστημα μέγιστη απόδοση", True, False),
     # memory
     O("trim", "Μνήμη", "Αυτόματος καθαρισμός RAM", "Συμπιέζει μνήμη που δεν χρησιμοποιείται. Περιμένει όσο παίζεις, εκτός αν τελειώνει η RAM", False, True, live=True),
@@ -78,6 +79,7 @@ OPTIONS = (
     O("huge_pages", "Μνήμη", "Μεγάλες σελίδες μνήμης", "Πιάνει περισσότερη RAM και μπορεί να φέρει μικρά κολλήματα", False, False),
     O("script_analysis", "Μνήμη", "Script Analysis", "Δείχνει λάθη στον κώδικα. Σε places με χιλιάδες scripts τρώει πολλά GB", None, False),
     # window
+    O("small_window", "Παράθυρο", "Μικρό παράθυρο", "Ανοίγει στα 816x640. Τα λιγότερα pixel δίνουν πολλά FPS. Μόνο σε KDE", False, None),
     O("titlebar", "Παράθυρο", "Μπάρα τίτλου", "Ποιος σχεδιάζει την μπάρα του παραθύρου",
       "native", "native", {"native": "Του συστήματος", "macos": "macOS με μενού", "macos-plain": "macOS χωρίς μενού"}),
     O("backend", "Παράθυρο", "Σύστημα παραθύρων", "X11 μόνο αν το Wayland έχει πρόβλημα", "wayland", "wayland", {"wayland": "Wayland", "x11": "X11"}),
@@ -95,7 +97,7 @@ BY_KEY = {o.key: o for o in OPTIONS}
 PRESETS = {
     "Μέγιστα FPS": {
         "player": dict(render_scale=50, upscaler="sgsr-ed", presentation="mailbox", fps_cap=0, frame_generation=0, quality=1, textures=0,
-                       mesh=0, msaa=1, grass=False, sky=False, lighting=True, background_fps=120, main_core="1", huge_pages=False, gamemode=True),
+                       mesh=0, msaa=1, grass=False, sky=False, lighting=True, background_fps=0, main_core="1", huge_pages=False, gamemode=True),
         "studio": dict(quality=1, textures=1, mesh=-1, msaa=1, grass=False, sky=False, background_fps=5, presentation="fifo", trim=True, trim_mb=2000),
     },
     "Ισορροπία": {
@@ -110,6 +112,12 @@ PRESETS = {
     },
 }
 
+RECORD = "Ρεκόρ FPS"
+# What a place can use instead of the usual Roblox settings. The record is only for places which are about the number.
+PLACE_PROFILES = {**{name: p["player"] for name, p in PRESETS.items()}, RECORD: {
+    **PRESETS["Μέγιστα FPS"]["player"], "background_fps": 0, "frame_queue": 8,
+    "render_scale": 25, "upscaler": "none", "small_window": True, "fast_wait": False}}
+
 
 def clean_places(raw):
     out = []
@@ -117,6 +125,8 @@ def clean_places(raw):
         if not isinstance(p, dict):
             continue
         place = {k: str(p.get(k, "")).strip() for k in ("name", "place_id", "universe_id")}
+        if str(p.get("profile")) in PLACE_PROFILES:
+            place["profile"] = p["profile"]
         if place["place_id"].isdigit() and len(place["place_id"]) <= 20 and (not place["universe_id"] or place["universe_id"].isdigit()):
             place["name"] = place["name"][:60] or place["place_id"]
             out.append(place)
@@ -165,6 +175,13 @@ class Settings:
         if key not in BY_KEY or not BY_KEY[key].valid(value, product):
             raise ValueError(f"{product}.{key}: {value!r}")
         self.values[product][key] = value
+
+    def for_place(self, place_id):
+        """The profile this place has of its own, laid over the Roblox settings. Nothing is saved."""
+        name = next((p.get("profile") for p in self.places if p["place_id"] == place_id), None)
+        for key, value in PLACE_PROFILES.get(name, {}).items():
+            self.set("player", key, value)
+        return name
 
     def preset(self, name):
         for product, values in PRESETS[name].items():

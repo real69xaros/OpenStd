@@ -141,8 +141,24 @@ class UnpackTest(unittest.TestCase):
     def test_presets_do_not_slow_a_visible_game(self):
         from openstd.settings import PRESETS
         for name, p in PRESETS.items():
-            self.assertGreaterEqual(p["player"]["background_fps"], 60, name)
+            self.assertTrue(p["player"]["background_fps"] == 0 or p["player"]["background_fps"] >= 60, name)
             self.assertFalse(p["player"]["huge_pages"], name)
+
+    def test_place_profile_changes_only_its_own_place(self):
+        from openstd.settings import RECORD, Settings
+        f = Path(tempfile.mkdtemp()) / "s.json"
+        s = Settings(f)
+        s.places = [{"name": "a", "place_id": "11", "universe_id": "", "profile": RECORD}, {"name": "b", "place_id": "22", "universe_id": ""}]
+        s.save()
+        for link in ("roblox://experiences/start?placeId=11", "roblox-player:1+placelauncherurl:https%3A%2F%2Fx%3FplaceId%3D11%26a%3D1"):
+            s = Settings(f)
+            self.assertEqual(s.for_place(engine.place_of(link)), RECORD)
+            self.assertEqual(engine.environment(s, "player")["ROSEMARY_SWAPCHAIN_IMAGES"], "8")
+        for link in ("roblox://experiences/start?placeId=22", "roblox://experiences/start?placeId=111", ""):
+            s = Settings(f)
+            before = dict(s.values["player"])
+            self.assertIsNone(s.for_place(engine.place_of(link)))
+            self.assertEqual(s.values["player"], before)
 
 
 if __name__ == "__main__":

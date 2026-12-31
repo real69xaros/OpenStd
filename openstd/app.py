@@ -16,7 +16,7 @@ gi.require_foreign("cairo")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from . import __version__, engine, paths  # noqa: E402
-from .settings import GROUPS, OPTIONS, PRESETS, PRODUCTS, Settings, clean_places  # noqa: E402
+from .settings import GROUPS, OPTIONS, PLACE_PROFILES, PRESETS, PRODUCTS, Settings, clean_places  # noqa: E402
 
 CSS = """
 :root { --accent-bg-color: #f5a011; --accent-fg-color: #141c28; --accent-color: #5dcfbe;
@@ -385,6 +385,11 @@ class Window(Adw.ApplicationWindow):
         self.place_rows = []
         for p in self.s.places:
             row = Adw.ActionRow(title=GLib.markup_escape_text(p["name"]), subtitle=p["place_id"])
+            names = [None, *PLACE_PROFILES]
+            pick = Gtk.DropDown(model=Gtk.StringList.new(["Κανονικές ρυθμίσεις", *PLACE_PROFILES]), valign=Gtk.Align.CENTER,
+                                selected=names.index(p.get("profile")), tooltip_text="Ρυθμίσεις μόνο για αυτό το place")
+            pick.connect("notify::selected", lambda d, _s, p=p, names=names: self.place_profile(p, names[d.get_selected()]))
+            row.add_suffix(pick)
             for icon, tip, fn in (("list-add-symbolic", "Συντόμευση στο μενού εφαρμογών", self.shortcut), ("user-trash-symbolic", "Αφαίρεση", self.remove_place)):
                 b = Gtk.Button(icon_name=icon, tooltip_text=tip, valign=Gtk.Align.CENTER, css_classes=["flat"])
                 b.connect("clicked", lambda _b, p=p, fn=fn: fn(p))
@@ -392,6 +397,12 @@ class Window(Adw.ApplicationWindow):
             self.places.add(row)
             self.place_rows.append(row)
         self.places.set_visible(bool(self.place_rows))
+
+    def place_profile(self, p, name):
+        p.pop("profile", None)
+        if name:
+            p["profile"] = name
+        self.save()
 
     def remove_place(self, p):
         self.s.places.remove(p)

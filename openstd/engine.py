@@ -10,8 +10,10 @@ import shutil
 import signal
 import stat
 import subprocess
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -354,7 +356,7 @@ def environment(s, product):
         ROSEMARY_PREFIX=str(paths.PREFIX), ROSEMARY_PREFIX_SETUP="download", ROSEMARY_PROC_TRANSLATED="0",
         ROSEMARY_REFUSED_PROGRAMS="RobloxPlayerInstaller:RobloxStudioInstaller", ROSEMARY_HEALTH_LOG="1", ROSEMARY_HEALTH_EVERY="5", ROSEMARY_STATUS_ITEMS="0",
         ROSEMARY_SHADER_CACHE=str(paths.CACHE / "shaders"), ROSEMARY_ROOTFS_CACHE=str(paths.CACHE / "rootfs"),
-        ROSEMARY_WINDOW_STATE=str(paths.STATE / f"window-{product}"),
+        ROSEMARY_WINDOW_STATE=str(paths.STATE / (f"window-{product}" + ("-small" if v.get("small_window") else ""))),
         ROSEMARY_DECORATIONS="server" if v["titlebar"] == "native" else "client",
         ROSEMARY_MENU="titlebar" if v["titlebar"] == "macos" else "none",
         ROSEMARY_METAL_PRESENTATION_MODE=v["presentation"],
@@ -376,6 +378,8 @@ def environment(s, product):
 
     if v["render_scale"] < 100:
         env.update(ROSEMARY_RENDER_SCALE=str(v["render_scale"] / 100), ROSEMARY_UPSCALER=v["upscaler"])
+    if v.get("frame_queue"):
+        env.update(ROSEMARY_SWAPCHAIN_IMAGES=str(v["frame_queue"]), ROSEMARY_METAL_DRAWABLES=str(max(3, v["frame_queue"] // 2)))
     if v["presentation"] in ("mailbox", "immediate"):
         env["ROSEMARY_SCREEN_REFRESH_RATE"] = "9999"   # told the screen's own rate, Roblox never goes above it
     if product == "studio" and v["fps_cap"]:
@@ -424,6 +428,11 @@ def link_for(product, place=None, universe=None):
     if product == "player":
         return f"roblox://experiences/start?placeId={place}"
     return f"roblox-studio:1+launchmode:edit+task:EditPlace+placeId:{place}+universeId:{universe or 0}"
+
+
+def place_of(link):
+    found = re.search(r"placeId=(\d+)", urllib.parse.unquote(link), re.I)
+    return found[1] if found else None
 
 
 def product_of(link):
@@ -570,6 +579,39 @@ def health(product):
     return dict(fps=int(fps), low=int(low), pause=int(pause), main=int(main), cpu=int(cpu), vram=float(used or 0), budget=float(budget or 0))
 
 
+SHRINK = """for (const w of workspace.windowList()) if (w.pid === %d && w.normalWindow) {
+  const area = w.output.geometry; w.setMaximize(false, false);
+  w.frameGeometry = {x: area.x + Math.max(0, (area.width - 816) / 2), y: area.y + Math.max(0, (area.height - 640) / 2), width: 816, height: 640}; }"""
+
+
+def shrink_window(product, log):
+    """Roblox opens at the size of the screen whatever it is asked, so KDE is told to make its window small, once."""
+    for _ in range(60):
+        time.sleep(1)
+        pid = running(product)
+        if pid and re.search(r"health: window \d+: \d{3,}x\d{3,}", log.read_text(errors="replace")):
+            break
+    else:
+        return
+    time.sleep(3)
+    script = paths.RUN / "shrink.js"
+    try:
+        import gi
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio, GLib
+        script.write_text(SHRINK % pid)
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+
+        def call(path, face, method, args=None):
+            return bus.call_sync("org.kde.KWin", path, "org.kde.kwin." + face, method, args, None, Gio.DBusCallFlags.NO_AUTO_START, 5000)
+        number = call("/Scripting", "Scripting", "loadScript", GLib.Variant("(ss)", (str(script), "openstd-shrink"))).unpack()[0]
+        call(f"/Scripting/Script{number}", "Script", "run")
+        time.sleep(1)
+        call("/Scripting", "Scripting", "unloadScript", GLib.Variant("(s)", ("openstd-shrink",)))
+    except Exception as e:   # another desktop, or none that listens: the window keeps its size
+        print(f"Το παράθυρο έμεινε όπως είναι: {e}")
+
+
 def run(product, link="", say=print):
     """Everything from the click to Roblox closing. Returns its exit code."""
     name = PRODUCTS[product]["name"]
@@ -582,6 +624,8 @@ def run(product, link="", say=print):
     if running(product):
         raise Problem(f"Το {name} είναι ήδη ανοιχτό.")
     s = Settings()
+    if product == "player" and (profile := s.for_place(place_of(link))):
+        say(f"Προφίλ για αυτό το place: {profile}")
     ensure_prefix(say)
     app = update(product, say)
     write_roblox_settings(s, product, app)
@@ -614,6 +658,8 @@ def run(product, link="", say=print):
     try:
         with open(os.open(log, os.O_WRONLY | os.O_CREAT, 0o600), "wb") as out:
             child = subprocess.Popen(cmd, env=environment(s, product), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+        if v.get("small_window"):
+            threading.Thread(target=shrink_window, args=(product, log), daemon=True).start()
         while child.poll() is None:
             try:
                 child.wait(5 if not told else 15)

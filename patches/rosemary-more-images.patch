@@ -1,0 +1,40 @@
+diff --git a/crates/metal/src/present.rs b/crates/metal/src/present.rs
+index bd6e653..f608ca4 100644
+--- a/crates/metal/src/present.rs
++++ b/crates/metal/src/present.rs
+@@ -127,10 +127,18 @@ const DRAWABLES_IN_FLIGHT: usize = 3;
+ fn drawables_in_flight() -> usize {
+     match crate::swapchain::frame_generation_layer() {
+         true => 2,
+-        false => DRAWABLES_IN_FLIGHT,
++        false => wanted_images("ROSEMARY_METAL_DRAWABLES").map_or(DRAWABLES_IN_FLIGHT, |n| n as usize),
+     }
+ }
+ 
++/// A queue length asked for in the environment. A compositor gives images back
++/// at the display's rate, so a short queue holds a faster program at a small
++/// multiple of it, even with `mailbox`. Eight is what the presenter can track.
++pub(crate) fn wanted_images(name: &str) -> Option<u32> {
++    let wanted: u32 = std::env::var(name).ok()?.trim().parse().ok()?;
++    Some(wanted.clamp(2, 8))
++}
++
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ enum SlotState {
+     Available,
+diff --git a/crates/metal/src/swapchain/mod.rs b/crates/metal/src/swapchain/mod.rs
+index d27d448..48630cb 100644
+--- a/crates/metal/src/swapchain/mod.rs
++++ b/crates/metal/src/swapchain/mod.rs
+@@ -5314,6 +5314,11 @@ impl Swapchain {
+             capabilities.min_image_count,
+             capabilities.max_image_count,
+         );
++        let count = match crate::present::wanted_images("ROSEMARY_SWAPCHAIN_IMAGES") {
++            Some(wanted) if capabilities.max_image_count == 0 => wanted.max(count),
++            Some(wanted) => wanted.min(capabilities.max_image_count).max(count),
++            None => count,
++        };
+         gpu::trace(format!(
+             "window swapchain: present modes {present_modes:?}, selected {present_mode:?}, images min={} max={} requested={count}",
+             capabilities.min_image_count, capabilities.max_image_count

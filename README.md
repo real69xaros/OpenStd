@@ -18,6 +18,8 @@ Measured on one laptop (i5-12450H, RTX 3050 4 GB, 2560x1440), standing still in 
 - **Graphics:** quality, textures, model detail, MSAA, grass, sky, lighting. Only flags on Roblox's own allowlist are written.
 - **Memory:** compresses memory Studio is not using (zram), and can turn off Script Analysis, which uses many GB in places with thousands of scripts.
 - **Processor:** a fast core for the game's main thread, and a priority for each program.
+- **Settings for one place:** a place can have its own profile. "Ρεκόρ FPS" is for places about the number: tiny window, lowest picture.
+- **Longer frame queue:** `mailbox` no longer holds the frame rate at a small multiple of the display's refresh rate.
 - **Places:** open your places in Roblox or Studio with one click, and add them to your app menu.
 - **Presets, import and export**, `roblox:` links and `.rbxl` files.
 - Your sign-in is kept in the system keyring while Roblox is closed.
