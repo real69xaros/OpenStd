@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=OpenStd
+Comment=Roblox Studio on Linux with less RAM
+Comment[el]=Roblox Studio στο Linux με λιγότερη RAM
+Exec=/usr/bin/env python3 "@HOME@/.local/share/openstd/app.py"
+Icon=openstd
+Categories=Development;
+StartupWMClass=local.openstd.App
+Actions=launch;free;
+
+[Desktop Action launch]
+Name=Launch place
+Exec=/usr/bin/env python3 "@HOME@/.local/share/openstd/app.py" --launch
+
+[Desktop Action free]
+Name=Free RAM now
+Name[el]=Καθάρισε RAM τώρα
+Exec="@HOME@/.local/bin/openstd" free
