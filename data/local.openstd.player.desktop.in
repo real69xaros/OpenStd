@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Roblox
+Exec=@HOME@/.local/bin/openstd player
+Icon=openstd
+NoDisplay=true

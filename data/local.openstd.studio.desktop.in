@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Roblox Studio
+Exec=@HOME@/.local/bin/openstd studio
+Icon=openstd
+NoDisplay=true

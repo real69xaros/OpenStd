@@ -1,0 +1,130 @@
+"""Run with: python3 -m unittest discover tests"""
+import json
+import os
+import stat
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+TMP = tempfile.mkdtemp()
+for name in ("DATA", "CONFIG", "STATE", "CACHE"):
+    os.environ[f"XDG_{name}_HOME"] = f"{TMP}/{name.lower()}"
+os.environ["XDG_RUNTIME_DIR"] = TMP
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from openstd import engine, paths  # noqa: E402
+from openstd.settings import OPTIONS, PRESETS, Settings  # noqa: E402
+
+
+class SettingsTest(unittest.TestCase):
+    def setUp(self):
+        paths.SETTINGS.unlink(missing_ok=True)
+
+    def test_presets_survive_a_round_trip(self):
+        s = Settings()
+        for name in PRESETS:
+            s.preset(name)
+        s.places = [{"name": "A", "place_id": "1", "universe_id": "2"}]
+        s.save()
+        self.assertEqual(Settings().dump(), s.dump())
+        self.assertEqual(stat.S_IMODE(paths.SETTINGS.stat().st_mode), 0o600)
+
+    def test_bad_values_fall_back(self):
+        raw = {"player": {"render_scale": 9999, "gpu": "x", "sky": "no"}, "places": [{"place_id": "1;rm"}, 3]}
+        paths.write_atomic(paths.SETTINGS, json.dumps(raw))
+        s = Settings()
+        self.assertEqual((s.get("player", "render_scale"), s.get("player", "gpu"), s.get("player", "sky")), (100, "auto", True))
+        self.assertEqual(s.places, [])
+
+    def test_broken_file_is_kept(self):
+        paths.write_atomic(paths.SETTINGS, "{oops")
+        Settings()
+        self.assertEqual(paths.SETTINGS.with_suffix(".broken.json").read_text(), "{oops")
+
+    def test_products_are_separate(self):
+        s = Settings()
+        s.set("studio", "background_fps", 5)
+        s.set("player", "background_fps", 0)
+        self.assertEqual(engine.environment(s, "studio")["ROSEMARY_BACKGROUND_FPS"], "5")
+        self.assertNotIn("ROSEMARY_BACKGROUND_FPS", engine.environment(s, "player"))
+
+
+class LaunchTest(unittest.TestCase):
+    def test_every_option_is_used(self):
+        src = Path(engine.__file__).read_text()
+        for o in OPTIONS:
+            self.assertRegex(src, rf'["\']{o.key}["\']', o.key)
+
+    def test_only_allowed_flags(self):
+        s = Settings()
+        s.set("player", "flags", json.dumps({"DFIntTaskSchedulerTargetFps": 9, "FFlagDebugSkyGray": True}))
+        out = engine.flags(s, "player")
+        self.assertIn("FFlagDebugSkyGray", out)
+        self.assertLessEqual(set(out), engine.ALLOWED_FLAGS)
+
+    def test_code_loaders_do_not_reach_roblox(self):
+        bad = ("LD_PRELOAD", "VK_LAYER_PATH", "ROSEMARY_DYLD_INSERT_LIBRARIES")
+        os.environ.update(dict.fromkeys(bad, "/x"))
+        try:
+            env = engine.environment(Settings(), "player")
+        finally:
+            for k in bad:
+                del os.environ[k]
+        self.assertFalse(set(bad) & set(env))
+
+    def test_links(self):
+        self.assertEqual(engine.product_of(engine.link_for("player", "1")), "player")
+        self.assertEqual(engine.product_of(engine.link_for("studio", "1", "2")), "studio")
+        self.assertEqual(engine.product_of("/a/B.RBXL"), "studio")
+        with self.assertRaises(engine.Problem):
+            engine.product_of("https://example.com")
+
+    def test_health_line(self):
+        line = ("health: 54 fps, slowest second 25, longest pause 109 ms; main thread 27% busy, 0% waiting for a processor; "
+                "process 123%; clock 71% of its highest; video memory 1.7 of 2.3 GB; 80 mouse")
+        paths.LOGS.mkdir(parents=True, exist_ok=True)
+        (paths.LOGS / "player-1.log").write_text(line)
+        h = engine.health("player")
+        self.assertEqual((h["fps"], h["vram"]), (54, 1.7))
+        (paths.LOGS / "player-1.log").write_text(line.replace("video memory 1.7 of 2.3 GB", "GPU 8%"))
+        self.assertEqual((engine.health("player")["fps"], engine.health("player")["vram"]), (54, 0))
+
+
+class UnpackTest(unittest.TestCase):
+    def pack(self, *entries):
+        path = Path(tempfile.mkdtemp(dir=TMP)) / "a.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            for name, data, mode in entries:
+                info = zipfile.ZipInfo(name)
+                info.external_attr = mode << 16
+                z.writestr(info, data)
+        return path, path.parent / "out"
+
+    def test_permissions_and_links(self):
+        path, out = self.pack(("A.app/run", "x", 0o100755), ("A.app/now", "run", 0o120777), ("A.app/d", "y", 0o100644))
+        engine.unpack(path, out)
+        self.assertTrue(os.access(out / "A.app/run", os.X_OK))
+        self.assertFalse(os.access(out / "A.app/d", os.X_OK))
+        self.assertEqual((out / "A.app/now").read_text(), "x")
+
+    def test_nothing_escapes(self):
+        for entry in (("../evil", "x", 0o100644), ("/evil", "x", 0o100644), ("a/l", "../../evil", 0o120777), ("l", "/etc", 0o120777)):
+            path, out = self.pack(entry)
+            with self.assertRaises(engine.Problem, msg=entry[0]):
+                engine.unpack(path, out)
+
+    def test_manifest_sees_changes_but_not_our_flags(self):
+        app = Path(tempfile.mkdtemp(dir=TMP)) / "A.app"
+        (app / "Contents/MacOS/ClientSettings").mkdir(parents=True)
+        (app / "Contents/_CodeSignature").mkdir()
+        (app / "Contents/MacOS/A").write_text("1")
+        before = engine.manifest(app)
+        (app / "Contents/MacOS/ClientSettings/ClientAppSettings.json").write_text("{}")
+        self.assertEqual(engine.manifest(app), before)
+        (app / "Contents/MacOS/A").write_text("2")
+        self.assertNotEqual(engine.manifest(app), before)
+
+
+if __name__ == "__main__":
+    unittest.main()
