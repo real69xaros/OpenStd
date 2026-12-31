@@ -1,0 +1,29 @@
+diff --git a/crates/appkit/src/health.rs b/crates/appkit/src/health.rs
+index b64ef21..ab0a247 100644
+--- a/crates/appkit/src/health.rs
++++ b/crates/appkit/src/health.rs
+@@ -16,7 +16,14 @@ use std::sync::{Mutex, OnceLock};
+ use std::time::{Duration, Instant};
+ 
+ const TICK: Duration = Duration::from_secs(1);
+-const LINE_EVERY: Duration = Duration::from_secs(60);
++/// `ROSEMARY_HEALTH_EVERY`: seconds between lines, a minute unless set.
++fn line_every() -> Duration {
++    static EVERY: OnceLock<Duration> = OnceLock::new();
++    *EVERY.get_or_init(|| {
++        let seconds = std::env::var("ROSEMARY_HEALTH_EVERY").ok().and_then(|v| v.parse().ok());
++        Duration::from_secs(seconds.unwrap_or(60).max(1))
++    })
++}
+ /// When desktops call a window unresponsive, and doubled for each report after
+ /// the first, so that two of them tell a wait from slow progress.
+ const UNRESPONSIVE: Duration = Duration::from_secs(5);
+@@ -214,7 +221,7 @@ fn watch() {
+             next_report = UNRESPONSIVE;
+             stopped = Duration::ZERO;
+         }
+-        if minute.at.elapsed() >= LINE_EVERY {
++        if minute.at.elapsed() >= line_every() {
+             eprintln!("rosemary: health: {}", minute.line());
+             minute = Minute::new(main);
+         }

@@ -47,7 +47,7 @@ OPTIONS = (
       "sgsr-ed", "sgsr-ed", {"sgsr-ed": "SGSR (ελαφρύ)", "ravu-ar": "RAVU (πιο καθαρό)"}),
     O("presentation", "Εικόνα", "Συγχρονισμός οθόνης", "Mailbox: πολλά FPS χωρίς σκίσιμο της εικόνας",
       "mailbox", "fifo", {"mailbox": "Mailbox", "immediate": "Χωρίς συγχρονισμό", "fifo": "VSync", "fifo_relaxed": "Adaptive VSync"}),
-    O("fps_cap", "Εικόνα", "Όριο FPS", "0 = χωρίς όριο", 0, None, range=(0, 1000, 10)),
+    O("fps_cap", "Εικόνα", "Όριο FPS", "0 = χωρίς όριο. Στο Studio ισχύει όταν το κοιτάς", 0, 120, range=(0, 1000, 10)),
     O("frame_generation", "Εικόνα", "Παραγωγή καρέ (OpenFG)", "Βάζει ενδιάμεσα καρέ. Δείχνει πιο ομαλό, αλλά τρώει κάρτα και τα πραγματικά FPS πέφτουν",
       0, None, {0: "Κλειστή", 2: "2x", 3: "3x", 4: "4x"}),
     # graphics: only flags on Roblox's own allowlist
@@ -94,17 +94,17 @@ BY_KEY = {o.key: o for o in OPTIONS}
 PRESETS = {
     "Μέγιστα FPS": {
         "player": dict(render_scale=50, upscaler="sgsr-ed", presentation="mailbox", fps_cap=0, frame_generation=0, quality=1, textures=0,
-                       mesh=0, msaa=1, grass=False, sky=False, lighting=True, background_fps=30, main_core="auto", gamemode=True),
+                       mesh=0, msaa=1, grass=False, sky=False, lighting=True, background_fps=30, main_core="1", huge_pages=True, gamemode=True),
         "studio": dict(quality=1, textures=1, mesh=-1, msaa=1, grass=False, sky=False, background_fps=5, presentation="fifo", trim=True, trim_mb=2000),
     },
     "Ισορροπία": {
         "player": dict(render_scale=70, upscaler="sgsr-ed", presentation="mailbox", fps_cap=0, frame_generation=0, quality=4, textures=1,
-                       mesh=-1, msaa=1, grass=False, sky=True, lighting=True, background_fps=30, main_core="auto", gamemode=True),
+                       mesh=-1, msaa=1, grass=False, sky=True, lighting=True, background_fps=30, main_core="auto", huge_pages=False, gamemode=True),
         "studio": dict(quality=3, textures=1, mesh=-1, msaa=1, grass=False, sky=True, background_fps=10, presentation="fifo", trim=True, trim_mb=2500),
     },
     "Ποιότητα": {
         "player": dict(render_scale=100, presentation="mailbox", fps_cap=0, frame_generation=0, quality=0, textures=-1,
-                       mesh=-1, msaa=0, grass=True, sky=True, lighting=True, background_fps=60, main_core="auto", gamemode=True),
+                       mesh=-1, msaa=0, grass=True, sky=True, lighting=True, background_fps=60, main_core="auto", huge_pages=False, gamemode=True),
         "studio": dict(quality=0, textures=-1, mesh=-1, msaa=0, grass=True, sky=True, background_fps=30, presentation="fifo", trim=True, trim_mb=4000),
     },
 }

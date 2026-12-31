@@ -144,6 +144,8 @@ class Card(Gtk.Box):
         GLib.idle_add(self.ended, child.wait(), last)
 
     def say(self, text):
+        if engine.running(self.product) and not text.startswith("Ξεκινάω"):
+            self.win.toast(text)
         self.text = text
         self.tick()
 

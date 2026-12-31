@@ -352,7 +352,7 @@ def environment(s, product):
            if not k.startswith(("ROSEMARY_", "OPENFG_", "LD_", "DYLD_")) and k not in CODE_LOADERS}
     env.update(
         ROSEMARY_PREFIX=str(paths.PREFIX), ROSEMARY_PREFIX_SETUP="download", ROSEMARY_PROC_TRANSLATED="0",
-        ROSEMARY_REFUSED_PROGRAMS="RobloxPlayerInstaller:RobloxStudioInstaller", ROSEMARY_HEALTH_LOG="1", ROSEMARY_STATUS_ITEMS="0",
+        ROSEMARY_REFUSED_PROGRAMS="RobloxPlayerInstaller:RobloxStudioInstaller", ROSEMARY_HEALTH_LOG="1", ROSEMARY_HEALTH_EVERY="5", ROSEMARY_STATUS_ITEMS="0",
         ROSEMARY_SHADER_CACHE=str(paths.CACHE / "shaders"), ROSEMARY_ROOTFS_CACHE=str(paths.CACHE / "rootfs"),
         ROSEMARY_WINDOW_STATE=str(paths.STATE / f"window-{product}"),
         ROSEMARY_DECORATIONS="server" if v["titlebar"] == "native" else "client",
@@ -378,6 +378,8 @@ def environment(s, product):
         env.update(ROSEMARY_RENDER_SCALE=str(v["render_scale"] / 100), ROSEMARY_UPSCALER=v["upscaler"])
     if v["presentation"] in ("mailbox", "immediate"):
         env["ROSEMARY_SCREEN_REFRESH_RATE"] = "9999"   # told the screen's own rate, Roblox never goes above it
+    if product == "studio" and v["fps_cap"]:
+        env["ROSEMARY_SCREEN_REFRESH_RATE"] = str(v["fps_cap"])   # Studio has no frame rate setting of its own
     if v["background_fps"]:
         env["ROSEMARY_BACKGROUND_FPS"] = str(v["background_fps"])
     if v["fast_mix"]:
@@ -547,7 +549,7 @@ HEALTH = re.compile(r"health: (\d+) fps, slowest second (\d+), longest pause (\d
 def health(product):
     """What Roblox last reported about itself, once a minute."""
     logs = sorted(paths.LOGS.glob(f"{product}-*.log"))
-    if not logs or time.time() - logs[-1].stat().st_mtime > 180:
+    if not logs or time.time() - logs[-1].stat().st_mtime > 30:
         return None
     with open(logs[-1], "rb") as f:
         f.seek(max(0, os.path.getsize(logs[-1]) - 400_000))
@@ -590,7 +592,7 @@ def run(product, link="", say=print):
         cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit=openstd-{product}-{os.getpid()}",
                "-p", f"CPUWeight={v['cpu_weight']}", "--", *cmd]
     say(f"Ξεκινάω το {name}…")
-    child, trimmer = None, None
+    child, trimmer, told = None, None, not link
 
     def stop(*_):
         pid = running(product)
@@ -604,8 +606,12 @@ def run(product, link="", say=print):
             child = subprocess.Popen(cmd, env=environment(s, product), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
         while child.poll() is None:
             try:
-                child.wait(15)
+                child.wait(5 if not told else 15)
             except subprocess.TimeoutExpired:
+                if not told and "Game join failed" in (text := log.read_text(errors="replace")):
+                    told = True
+                    say("Το παιχνίδι δεν δέχεται απευθείας είσοδο σε αυτό το place. Μπες πρώτα στο κύριο place του."
+                        if "Not authorized to join" in text or "join restrictions" in text else "Το Roblox δεν μπήκε στο place.")
                 s.load()
                 pid = running(product)
                 if not pid or not s.get(product, "trim"):

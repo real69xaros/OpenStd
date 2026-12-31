@@ -8,6 +8,9 @@ OpenStd downloads the macOS versions of Roblox and Roblox Studio from Roblox's o
 
 > **2.0 is new.** The window text is in Greek for now.
 
+Measured on one laptop (i5-12450H, RTX 3050 4 GB, 2560x1440), standing still in a heavy place with the same place open in Studio:
+45-54 FPS with shared settings, about 190-203 FPS with the "Μέγιστα FPS" preset, which renders at half resolution on the lowest graphics.
+
 ## What it does
 
 - **Separate settings for Roblox and Studio.** Studio can idle at 5 FPS in the background while the game gets the graphics card.
@@ -52,7 +55,7 @@ openstd preset [NAME]                     openstd import-stud
 
 OpenStd's own code is [MIT](LICENSE). The installer builds these separate programs from their own source:
 
-- [Rosemary](https://github.com/microlift/rosemary) (GPL-3.0), from [the Stud project's branch](https://github.com/CatPieLeaf/rosemary-stud), which adds the options for background FPS, render scale and core placement.
+- [Rosemary](https://github.com/microlift/rosemary) (GPL-3.0), from [the Stud project's branch](https://github.com/CatPieLeaf/rosemary-stud), which adds the options for background FPS, render scale and core placement. Our change to it is in [patches](patches) and is GPL-3.0 too.
 - [OpenFG](https://github.com/sky-is-green/openfg) (MIT), with AMD FidelityFX optical flow (MIT).
 
 [Stud](https://github.com/CatPieLeaf/Stud) by CatPieLeaf showed how to run the macOS client well on Linux, and OpenStd owes it a lot. Its code is not included here.

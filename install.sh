@@ -38,16 +38,19 @@ source_of() { # url, commit, folder: the exact commit, fetched into a folder we 
 put() { install -D "-m$1" "$2" "$3.new"; mv -f "$3.new" "$3"; } # safe while the old file is running
 if [ "$runtime" = 1 ]; then
   mkdir -p "$build"
-  if [ "$(cat "$share/runtime/rosemary.commit" 2>/dev/null)" != "$ROSEMARY_COMMIT" ]; then
+  rosemary_id="$ROSEMARY_COMMIT $(cat patches/rosemary-*.patch | sha256sum | cut -c1-16)"
+  if [ "$(cat "$share/runtime/rosemary.commit" 2>/dev/null)" != "$rosemary_id" ]; then
     echo "Building Rosemary. The first time takes a while."
     source_of "$ROSEMARY_URL" "$ROSEMARY_COMMIT" "$build/rosemary"
+    git -C "$build/rosemary" checkout -q -- .
+    for p in patches/rosemary-*.patch; do git -C "$build/rosemary" apply "$PWD/$p"; done
     jobs=$(( $(nproc) / 2 )); [ "$jobs" -gt 0 ] || jobs=1
     ( cd "$build/rosemary"
       RUSTFLAGS="-C linker=clang -C link-arg=-fuse-ld=lld -C target-cpu=${OPENSTD_CPU:-x86-64-v3}" \
         nice -n 19 cargo build --release --locked --bin rosemary -j "$jobs" --target-dir "$build/target" )
     put 755 "$build/target/release/rosemary" "$share/runtime/rosemary"
     put 644 "$build/rosemary/LICENSE" "$share/runtime/LICENSE-Rosemary.txt"
-    echo "$ROSEMARY_COMMIT" > "$share/runtime/rosemary.commit"
+    echo "$rosemary_id" > "$share/runtime/rosemary.commit"
   fi
   if [ "$(cat "$share/runtime/openfg.commit" 2>/dev/null)" != "$OPENFG_COMMIT" ]; then
     echo "Building OpenFG."

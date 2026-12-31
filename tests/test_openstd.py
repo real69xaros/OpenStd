@@ -48,6 +48,7 @@ class SettingsTest(unittest.TestCase):
         s.set("player", "background_fps", 0)
         self.assertEqual(engine.environment(s, "studio")["ROSEMARY_BACKGROUND_FPS"], "5")
         self.assertNotIn("ROSEMARY_BACKGROUND_FPS", engine.environment(s, "player"))
+        self.assertEqual(engine.environment(s, "studio")["ROSEMARY_SCREEN_REFRESH_RATE"], "120")
 
 
 class LaunchTest(unittest.TestCase):
