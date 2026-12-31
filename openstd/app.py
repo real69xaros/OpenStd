@@ -206,8 +206,26 @@ class Window(Adw.ApplicationWindow):
         self.toasts.set_child(body)
         self.set_content(self.toasts)
         self.refresh()
+        self.seen = self.stamp()
         self.tick()
         GLib.timeout_add_seconds(2, self.tick)
+
+    def stamp(self):
+        try:
+            return self.s.path.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def save(self):
+        self.s.save()
+        self.seen = self.stamp()
+
+    def reload(self):
+        """Take in changes made elsewhere, such as `openstd preset`, so this window never saves old values over them."""
+        if self.stamp() != self.seen:
+            self.s.load()
+            self.refresh()
+            self.seen = self.stamp()
 
     def build_side(self):
         side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["side"], width_request=200)
@@ -315,7 +333,7 @@ class Window(Adw.ApplicationWindow):
                 if bad:
                     self.toast(f"Το Roblox δεν επιτρέπει: {', '.join(bad[:3])}")
             self.s.set(product, o.key, value)
-            self.s.save()
+            self.save()
             self.tick()
         row.connect("apply" if isinstance(row, Adw.EntryRow) else f"notify::{prop}", changed)
         return row
@@ -330,7 +348,7 @@ class Window(Adw.ApplicationWindow):
 
     def preset(self, name):
         self.s.preset(name)
-        self.s.save()
+        self.save()
         self.refresh()
         self.toast(f"Προφίλ: {name}. Ισχύει από το επόμενο άνοιγμα.")
 
@@ -356,7 +374,7 @@ class Window(Adw.ApplicationWindow):
             self.toast("Το Place ID πρέπει να είναι μόνο αριθμοί.")
             return
         self.s.places += place
-        self.s.save()
+        self.save()
         for r in self.new.values():
             r.set_text("")
         self.refresh()
@@ -377,7 +395,7 @@ class Window(Adw.ApplicationWindow):
 
     def remove_place(self, p):
         self.s.places.remove(p)
-        self.s.save()
+        self.save()
         self.refresh()
 
     def shortcut(self, p):
@@ -415,7 +433,7 @@ class Window(Adw.ApplicationWindow):
 
     def set_history(self, on):
         self.s.keep_history = on
-        self.s.save()
+        self.save()
         if not on:
             paths.HISTORY.unlink(missing_ok=True)
 
@@ -459,7 +477,7 @@ class Window(Adw.ApplicationWindow):
                     if isinstance(raw, dict) and isinstance(raw.get(p), dict):
                         raw[p][key] = self.s.get(p, key)
             self.s.take(raw)
-            self.s.save()
+            self.save()
             self.refresh()
             self.toast("Οι ρυθμίσεις μπήκαν. Η εντολή και οι μεταβλητές έμειναν οι δικές σου.")
         Gtk.FileDialog().open(self, None, done)
@@ -472,6 +490,7 @@ class Window(Adw.ApplicationWindow):
         self.toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(text), timeout=4))
 
     def tick(self):
+        self.reload()
         for c in self.cards.values():
             c.tick()
         both = all(engine.running(p) for p in PRODUCTS)

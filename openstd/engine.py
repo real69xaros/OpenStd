@@ -384,6 +384,8 @@ def environment(s, product):
         env["ROSEMARY_BACKGROUND_FPS"] = str(v["background_fps"])
     if v["fast_mix"]:
         env["ROSEMARY_METAL_MAP_MIX_TO_FMIX"] = "1"
+    if v["fast_wait"]:
+        env["ROSEMARY_ULOCK_SPINS"] = "10000"
     if v["huge_pages"]:
         env["ROSEMARY_HUGE_PAGES"] = "1"
     if v["main_core"] != "off":
