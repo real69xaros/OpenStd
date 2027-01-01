@@ -36,7 +36,7 @@ class Option:
 
 
 O = Option
-GROUPS = ("Εικόνα", "Γραφικά", "Απόδοση", "Μνήμη", "Παράθυρο", "Για προχωρημένους")
+GROUPS = ("Εικόνα", "Shaders", "Γραφικά", "Απόδοση", "Μνήμη", "Παράθυρο", "Για προχωρημένους")
 OPTIONS = (
     # picture
     O("gpu", "Εικόνα", "Κάρτα γραφικών", "Βάλε το Studio στη δεύτερη κάρτα για να μείνει όλη η δυνατή στο παιχνίδι",
@@ -53,6 +53,11 @@ OPTIONS = (
     O("fps_cap", "Εικόνα", "Όριο FPS", "0 = χωρίς όριο. Στο Studio ισχύει όταν το κοιτάς", 0, 120, range=(0, 1000, 10)),
     O("frame_generation", "Εικόνα", "Παραγωγή καρέ (OpenFG)", "Βάζει ενδιάμεσα καρέ. Δείχνει πιο ομαλό, αλλά τρώει κάρτα και τα πραγματικά FPS πέφτουν",
       0, None, {0: "Κλειστή", 2: "2x", 3: "3x", 4: "4x"}),
+    # shaders: drawn by the runtime over the finished frame, never inside Roblox
+    O("shader", "Shaders", "Εμφάνιση", "Εφέ πάνω στην έτοιμη εικόνα. Αλλάζει αμέσως, ακόμα και την ώρα που παίζεις",
+      "off", None, {"off": "Κλειστά", "realistic": "Ρεαλιστικό", "cinematic": "Κινηματογραφικό", "vivid": "Ζωντανά χρώματα",
+                    "sunset": "Ηλιοβασίλεμα", "clean": "Μόνο πιο καθαρή εικόνα"}, live=True),
+    O("shader_strength", "Shaders", "Ένταση (%)", "100 = κανονική. Αλλάζει αμέσως", 100, None, range=(10, 150, 10), live=True),
     # graphics: only flags on Roblox's own allowlist
     O("quality", "Γραφικά", "Ποιότητα γραφικών", "1 = πιο γρήγορα, 21 = πιο όμορφα, 0 = αποφασίζει το Roblox", 0, 1, range=(0, 21, 1)),
     O("textures", "Γραφικά", "Ποιότητα υφών", "Χαμηλότερα = λιγότερη μνήμη κάρτας", -1, 1,
@@ -96,25 +101,34 @@ OPTIONS = (
 )
 BY_KEY = {o.key: o for o in OPTIONS}
 
+# What each look asks the runtime's shader for. Exposure 1 and everything else 0 is the picture as it was.
+LOOKS = {
+    "realistic": dict(exposure=1.03, bloom=0.22, threshold=0.80, contrast=0.25, clarity=0.35, sharpen=0.55, saturation=0.10, warmth=0.06, split_tone=0.15, vignette=0.10),
+    "cinematic": dict(exposure=0.95, bloom=0.28, threshold=0.75, contrast=0.40, clarity=0.30, sharpen=0.35, saturation=-0.05, warmth=0.08, split_tone=0.55, vignette=0.35),
+    "vivid": dict(exposure=1.03, bloom=0.18, threshold=0.80, contrast=0.25, clarity=0.30, sharpen=0.55, saturation=0.40),
+    "sunset": dict(exposure=0.95, bloom=0.30, threshold=0.72, contrast=0.25, clarity=0.25, sharpen=0.35, saturation=0.15, warmth=0.75, split_tone=0.35, vignette=0.20),
+    "clean": dict(sharpen=0.85),
+}
+
 PRESETS = {
     "Μέγιστα FPS": {
-        "player": dict(render_scale=50, upscaler="sgsr-ed", presentation="mailbox", direct_present=True, frame_queue=8, fps_cap=0, frame_generation=0, quality=1, textures=0,
+        "player": dict(shader="off", render_scale=50, upscaler="sgsr-ed", presentation="mailbox", direct_present=True, frame_queue=8, fps_cap=0, frame_generation=0, quality=1, textures=0,
                        mesh=0, msaa=1, grass=False, sky=False, lighting=True, background_fps=0, main_core="1", huge_pages=False, gamemode=True),
         "studio": dict(quality=1, textures=1, mesh=-1, msaa=1, grass=False, sky=False, background_fps=5, presentation="fifo", trim=True, trim_mb=2000),
     },
     "Ισορροπία": {
-        "player": dict(render_scale=70, upscaler="sgsr-ed", presentation="mailbox", direct_present=False, frame_queue=0, fps_cap=0, frame_generation=0, quality=4, textures=1,
+        "player": dict(shader="off", render_scale=70, upscaler="sgsr-ed", presentation="mailbox", direct_present=False, frame_queue=0, fps_cap=0, frame_generation=0, quality=4, textures=1,
                        mesh=-1, msaa=1, grass=False, sky=True, lighting=True, background_fps=120, main_core="auto", huge_pages=False, gamemode=True),
         "studio": dict(quality=3, textures=1, mesh=-1, msaa=1, grass=False, sky=True, background_fps=10, presentation="fifo", trim=True, trim_mb=2500),
     },
     "Ποιότητα": {
-        "player": dict(render_scale=100, presentation="mailbox", direct_present=False, frame_queue=0, fps_cap=0, frame_generation=0, quality=0, textures=-1,
+        "player": dict(shader="off", render_scale=100, presentation="mailbox", direct_present=False, frame_queue=0, fps_cap=0, frame_generation=0, quality=0, textures=-1,
                        mesh=-1, msaa=0, grass=True, sky=True, lighting=True, background_fps=120, main_core="auto", huge_pages=False, gamemode=True),
         "studio": dict(quality=0, textures=-1, mesh=-1, msaa=0, grass=True, sky=True, background_fps=30, presentation="fifo", trim=True, trim_mb=4000),
     },
     "Ultra Realistic": {   # the best picture Roblox has, on a pipeline that wastes no frames
         "player": dict(render_scale=100, presentation="mailbox", direct_present=True, frame_queue=8, fps_cap=0, frame_generation=0, quality=21,
-                       textures=3, mesh=9, msaa=4, grass=True, sky=True, lighting=True, small_window=False, background_fps=0, main_core="1",
+                       textures=3, mesh=9, msaa=4, grass=True, sky=True, lighting=True, shader="realistic", shader_strength=100, small_window=False, background_fps=0, main_core="1",
                        huge_pages=False, gamemode=True),
         "studio": dict(render_scale=100, quality=21, textures=3, mesh=9, msaa=4, grass=True, sky=True, lighting=True, background_fps=5,
                        presentation="fifo", trim=True, trim_mb=4000),

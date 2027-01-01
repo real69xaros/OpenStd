@@ -41,6 +41,20 @@ class SettingsTest(unittest.TestCase):
             self.assertFalse({"FFlagDebugSkyGray", "DFFlagDebugPauseVoxelizer", "FIntFRMMaxGrassDistance"} & set(out))
             self.assertEqual(s.get(product, "render_scale"), 100)
 
+    def test_shaders_reach_the_runtime_and_change_during_a_game(self):
+        s = Settings()
+        self.assertEqual(engine.environment(s, "player")["ROSEMARY_LOOK_FILE"], str(paths.LOOK))
+        self.assertNotIn("ROSEMARY_LOOK_FILE", engine.environment(s, "studio"))
+        self.assertEqual(paths.LOOK.read_text(), "")   # off costs nothing
+        s.set("player", "shader", "realistic")
+        s.set("player", "shader_strength", 50)
+        engine.write_look(s)
+        look = dict(line.split("=") for line in paths.LOOK.read_text().splitlines())
+        self.assertEqual((look["bloom"], look["exposure"], look["threshold"]), ("0.110", "1.015", "0.800"))
+        s.set("player", "shader", "off")
+        engine.write_look(s)
+        self.assertEqual(paths.LOOK.read_text(), "")
+
     def test_bad_values_fall_back(self):
         raw = {"player": {"render_scale": 9999, "gpu": "x", "sky": "no"}, "places": [{"place_id": "1;rm"}, 3]}
         paths.write_atomic(paths.SETTINGS, json.dumps(raw))

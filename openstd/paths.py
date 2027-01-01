@@ -23,6 +23,7 @@ PREFIX = DATA / "prefix"
 APPS = DATA / "apps"
 LOGS = STATE / "logs"
 SETTINGS = CONFIG / "settings.json"
+LOOK = STATE / "look"
 HISTORY = STATE / "history.json"
 
 

@@ -1,0 +1,703 @@
+diff --git a/crates/metal/build.rs b/crates/metal/build.rs
+index ce27299..3892e76 100644
+--- a/crates/metal/build.rs
++++ b/crates/metal/build.rs
+@@ -8,10 +8,12 @@
+ use std::path::{Path, PathBuf};
+ use std::process::Command;
+ 
+-const SHADERS: [(&str, &str, &[&str]); 3] = [
++const SHADERS: [(&str, &str, &[&str]); 5] = [
+     ("sgsr.comp", "sgsr.spv", &["-DSTUD_SGSR_EDGE_DIRECTION"]),
+     ("ravu_ar.comp", "ravu_ar.spv", &[]),
+     ("sharpen.comp", "sharpen.spv", &[]),
++    ("look_blur.comp", "look_blur.spv", &[]),
++    ("look_grade.comp", "look_grade.spv", &[]),
+ ];
+ const HOOK: &str = "ravu-zoom-ar-r2-rgb.hook";
+ /// Included by `sgsr.comp`, and by appkit's OpenGL presentation pass.
+diff --git a/crates/metal/src/swapchain/look.rs b/crates/metal/src/swapchain/look.rs
+new file mode 100644
+index 0000000..7b4a301
+--- /dev/null
++++ b/crates/metal/src/swapchain/look.rs
+@@ -0,0 +1,511 @@
++//! An optional look over a finished frame: glow, contrast, sharpening and
++//! colour, drawn by two small compute shaders before the frame is shown. It
++//! sees only the picture the guest presented, never the guest.
++//!
++//! `ROSEMARY_LOOK_FILE` names a file of `name=value` lines. It is read again
++//! when it changes, so a look can be tuned while the program runs; an empty or
++//! missing file costs nothing.
++
++use std::path::PathBuf;
++use std::sync::{Mutex, OnceLock};
++use std::time::{Duration, Instant, SystemTime};
++
++use ash::vk;
++
++use super::PresentSource;
++use super::upscale::{color_range, data, image};
++use crate::gpu::{self, Gpu, GpuImage};
++
++const RGBA: vk::Format = vk::Format::R8G8B8A8_UNORM;
++const GLOW: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
++/// Dialogs and tool windows are left alone.
++const SMALLEST: (u32, u32) = (600, 400);
++
++#[repr(C)]
++#[derive(Clone, Copy, Debug, PartialEq)]
++struct Look {
++    exposure: f32,
++    bloom: f32,
++    contrast: f32,
++    clarity: f32,
++    sharpen: f32,
++    saturation: f32,
++    warmth: f32,
++    split_tone: f32,
++    vignette: f32,
++    threshold: f32,
++}
++
++const PLAIN: Look = Look {
++    exposure: 1.0,
++    bloom: 0.0,
++    contrast: 0.0,
++    clarity: 0.0,
++    sharpen: 0.0,
++    saturation: 0.0,
++    warmth: 0.0,
++    split_tone: 0.0,
++    vignette: 0.0,
++    threshold: 0.75,
++};
++
++fn parse(text: &str) -> Option<Look> {
++    let mut look = PLAIN;
++    for (name, value) in text.lines().filter_map(|line| line.split_once('=')) {
++        let Some(value) = value.trim().parse::<f32>().ok().filter(|v| v.is_finite()) else {
++            continue;
++        };
++        let (field, low, high) = match name.trim() {
++            "exposure" => (&mut look.exposure, 0.25, 4.0),
++            "bloom" => (&mut look.bloom, 0.0, 2.0),
++            "contrast" => (&mut look.contrast, -1.0, 1.0),
++            "clarity" => (&mut look.clarity, -1.0, 2.0),
++            "sharpen" => (&mut look.sharpen, 0.0, 1.0),
++            "saturation" => (&mut look.saturation, -1.0, 1.0),
++            "warmth" => (&mut look.warmth, -1.0, 1.0),
++            "split_tone" => (&mut look.split_tone, 0.0, 1.0),
++            "vignette" => (&mut look.vignette, 0.0, 1.0),
++            "threshold" => (&mut look.threshold, 0.0, 0.95),
++            _ => continue,
++        };
++        *field = value.clamp(low, high);
++    }
++    (look != PLAIN).then_some(look)
++}
++
++struct Watched {
++    path: PathBuf,
++    checked: Option<Instant>,
++    changed: Option<SystemTime>,
++    look: Option<Look>,
++}
++
++fn wanted() -> Option<Look> {
++    static FILE: OnceLock<Option<Mutex<Watched>>> = OnceLock::new();
++    let mut file = FILE
++        .get_or_init(|| {
++            let path = std::env::var_os("ROSEMARY_LOOK_FILE").filter(|_| data::AVAILABLE)?;
++            Some(Mutex::new(Watched { path: path.into(), checked: None, changed: None, look: None }))
++        })
++        .as_ref()?
++        .lock()
++        .ok()?;
++    if file.checked.is_none_or(|at| at.elapsed() > Duration::from_millis(500)) {
++        file.checked = Some(Instant::now());
++        let changed = std::fs::metadata(&file.path).and_then(|m| m.modified()).ok();
++        if changed != file.changed {
++            file.changed = changed;
++            file.look = std::fs::read_to_string(&file.path).ok().and_then(|text| parse(&text));
++        }
++    }
++    file.look
++}
++
++/// The images for one size and format of frame.
++struct Target {
++    size: (u32, u32),
++    format: vk::Format,
++    input: GpuImage,
++    half: GpuImage,
++    quarter: GpuImage,
++    eighth: GpuImage,
++    across: GpuImage,
++    glow: GpuImage,
++    output: GpuImage,
++    /// Blur across, blur down, grade.
++    sets: [vk::DescriptorSet; 3],
++    fresh: bool,
++}
++
++impl Target {
++    fn images(&self) -> [&GpuImage; 7] {
++        [&self.input, &self.half, &self.quarter, &self.eighth, &self.across, &self.glow, &self.output]
++    }
++}
++
++struct Pass {
++    gpu: &'static Gpu,
++    sampler: vk::Sampler,
++    set_layout: vk::DescriptorSetLayout,
++    layout: vk::PipelineLayout,
++    blur: vk::Pipeline,
++    grade: vk::Pipeline,
++    pool: vk::DescriptorPool,
++    target: Option<Target>,
++}
++
++// SAFETY: every handle belongs to the device and is used under the lock below.
++unsafe impl Send for Pass {}
++
++static PASSES: Mutex<Vec<Pass>> = Mutex::new(Vec::new());
++
++/// Draw the look over `source` and name the image that holds the result, or
++/// give `source` back untouched when there is no look for it.
++///
++/// # Safety
++///
++/// Recording into `command_buffer`, which goes to `gpu`'s queue, with `source`
++/// in `GENERAL` and already made readable by transfers.
++pub(super) unsafe fn apply(gpu: &'static Gpu, command_buffer: vk::CommandBuffer, source: PresentSource) -> PresentSource {
++    match wanted() {
++        Some(look) => unsafe { apply_look(gpu, command_buffer, source, &look) },
++        None => source,
++    }
++}
++
++unsafe fn apply_look(gpu: &'static Gpu, command_buffer: vk::CommandBuffer, source: PresentSource, look: &Look) -> PresentSource {
++    let encoded = match gpu::is_srgb(source.format) {
++        true => gpu::srgb_twin(source.format).unwrap_or(source.format),
++        false => source.format,
++    };
++    if !matches!(encoded, vk::Format::B8G8R8A8_UNORM | vk::Format::R8G8B8A8_UNORM)
++        || source.width < SMALLEST.0
++        || source.height < SMALLEST.1
++    {
++        return source;
++    }
++    let mut passes = PASSES.lock().expect("looks");
++    let index = match passes.iter().position(|p| std::ptr::eq(p.gpu, gpu)) {
++        Some(index) => index,
++        None => match Pass::new(gpu) {
++            Ok(pass) => {
++                passes.push(pass);
++                passes.len() - 1
++            }
++            Err(reason) => {
++                gpu::trace(format!("look unavailable: {reason}"));
++                return source;
++            }
++        },
++    };
++    match unsafe { passes[index].record(command_buffer, source, encoded, look) } {
++        Ok(shown) => shown,
++        Err(reason) => {
++            gpu::trace(format!("look failed, showing the frame as it is: {reason}"));
++            source
++        }
++    }
++}
++
++fn whole((width, height): (u32, u32)) -> [vk::Offset3D; 2] {
++    [vk::Offset3D::default(), vk::Offset3D { x: width as i32, y: height as i32, z: 1 }]
++}
++
++/// SAFETY of the cast: both push blocks are plain old data without padding.
++fn bytes<T: Copy>(value: &T) -> &[u8] {
++    unsafe { std::slice::from_raw_parts((value as *const T).cast(), std::mem::size_of::<T>()) }
++}
++
++#[repr(C)]
++#[derive(Clone, Copy)]
++struct BlurPush {
++    size: [i32; 2],
++    vertical: i32,
++    threshold: f32,
++}
++
++#[repr(C)]
++#[derive(Clone, Copy)]
++struct GradePush {
++    size: [i32; 2],
++    look: Look,
++}
++
++impl Pass {
++    fn new(gpu: &'static Gpu) -> Result<Self, String> {
++        let device = &gpu.device;
++        let fail = |what: &str, error: vk::Result| format!("{what}: {error:?}");
++        let sampler_info = vk::SamplerCreateInfo::default()
++            .mag_filter(vk::Filter::LINEAR)
++            .min_filter(vk::Filter::LINEAR)
++            .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
++            .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
++            .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE);
++        // SAFETY: well-formed create infos on this live device, here and below.
++        let sampler = unsafe { device.create_sampler(&sampler_info, None) }.map_err(|e| fail("sampler", e))?;
++        let bindings = [
++            (0, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
++            (1, vk::DescriptorType::STORAGE_IMAGE),
++            (2, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
++        ]
++        .map(|(index, kind)| {
++            vk::DescriptorSetLayoutBinding::default()
++                .binding(index)
++                .descriptor_type(kind)
++                .descriptor_count(1)
++                .stage_flags(vk::ShaderStageFlags::COMPUTE)
++        });
++        let set_layout = unsafe {
++            device.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None)
++        }
++        .map_err(|e| fail("descriptor set layout", e))?;
++        let push = [vk::PushConstantRange::default()
++            .stage_flags(vk::ShaderStageFlags::COMPUTE)
++            .size(std::mem::size_of::<GradePush>() as u32)];
++        let set_layouts = [set_layout];
++        let layout = unsafe {
++            device.create_pipeline_layout(
++                &vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts).push_constant_ranges(&push),
++                None,
++            )
++        }
++        .map_err(|e| fail("pipeline layout", e))?;
++        let pipeline_of = |spirv: &[u8]| -> Result<vk::Pipeline, String> {
++            let words = ash::util::read_spv(&mut std::io::Cursor::new(spirv)).map_err(|e| e.to_string())?;
++            let module = unsafe { device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None) }
++                .map_err(|e| fail("shader module", e))?;
++            let stage = vk::PipelineShaderStageCreateInfo::default()
++                .stage(vk::ShaderStageFlags::COMPUTE)
++                .module(module)
++                .name(c"main");
++            let info = [vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout)];
++            let made = unsafe { device.create_compute_pipelines(vk::PipelineCache::null(), &info, None) };
++            unsafe { device.destroy_shader_module(module, None) };
++            Ok(made.map_err(|(_, e)| fail("compute pipeline", e))?[0])
++        };
++        let (blur, grade) = (pipeline_of(data::LOOK_BLUR)?, pipeline_of(data::LOOK_GRADE)?);
++        let sizes = [
++            vk::DescriptorPoolSize { ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER, descriptor_count: 6 },
++            vk::DescriptorPoolSize { ty: vk::DescriptorType::STORAGE_IMAGE, descriptor_count: 3 },
++        ];
++        let pool = unsafe {
++            device.create_descriptor_pool(&vk::DescriptorPoolCreateInfo::default().max_sets(3).pool_sizes(&sizes), None)
++        }
++        .map_err(|e| fail("descriptor pool", e))?;
++        Ok(Self { gpu, sampler, set_layout, layout, blur, grade, pool, target: None })
++    }
++
++    fn target_for(&mut self, size: (u32, u32), format: vk::Format) -> Result<(), String> {
++        if self.target.as_ref().is_some_and(|t| t.size == size && t.format == format) {
++            return Ok(());
++        }
++        let gpu = self.gpu;
++        if let Some(old) = self.target.take() {
++            // A resize, never a frame: the upscaler waits the same way.
++            gpu.wait_queue_idle();
++            let Target { input, half, quarter, eighth, across, glow, output, .. } = old;
++            for image in [input, half, quarter, eighth, across, glow, output] {
++                gpu.destroy_image(image);
++            }
++        }
++        // SAFETY: no set from this pool is in use: the queue is idle, or none was made.
++        unsafe { gpu.device.reset_descriptor_pool(self.pool, vk::DescriptorPoolResetFlags::empty()) }
++            .map_err(|e| format!("descriptor pool reset: {e:?}"))?;
++        let part = |by: u32| (size.0.div_ceil(by), size.1.div_ceil(by));
++        let (read, storage) = (gpu::USAGE_SHADER_READ, gpu::USAGE_SHADER_READ | gpu::USAGE_SHADER_WRITE);
++        let input = image(gpu, format, size, read)?;
++        let half = image(gpu, RGBA, part(2), read)?;
++        let quarter = image(gpu, RGBA, part(4), read)?;
++        let eighth = image(gpu, RGBA, part(8), read)?;
++        let across = image(gpu, GLOW, part(8), storage)?;
++        let glow = image(gpu, GLOW, part(8), storage)?;
++        let output = image(gpu, RGBA, size, storage)?;
++        let layouts = [self.set_layout; 3];
++        let sets = unsafe {
++            gpu.device.allocate_descriptor_sets(
++                &vk::DescriptorSetAllocateInfo::default().descriptor_pool(self.pool).set_layouts(&layouts),
++            )
++        }
++        .map_err(|e| format!("descriptor sets: {e:?}"))?;
++        for (set, from, to) in [(sets[0], &eighth, &across), (sets[1], &across, &glow), (sets[2], &input, &output)] {
++            let info = |image: &GpuImage, sampler| {
++                [vk::DescriptorImageInfo { sampler, image_view: image.view, image_layout: vk::ImageLayout::GENERAL }]
++            };
++            let (from, to) = (info(from, self.sampler), info(to, vk::Sampler::null()));
++            // The blurs never read binding 2, but a set has to be whole. It may
++            // not name the image that set writes, so they get the input.
++            let around = info(if set == sets[2] { &glow } else { &input }, self.sampler);
++            let write = |binding, kind, info| {
++                vk::WriteDescriptorSet::default().dst_set(set).dst_binding(binding).descriptor_type(kind).image_info(info)
++            };
++            let writes = [
++                write(0, vk::DescriptorType::COMBINED_IMAGE_SAMPLER, &from),
++                write(1, vk::DescriptorType::STORAGE_IMAGE, &to),
++                write(2, vk::DescriptorType::COMBINED_IMAGE_SAMPLER, &around),
++            ];
++            // SAFETY: every set, view and sampler named is live and this device's.
++            unsafe { gpu.device.update_descriptor_sets(&writes, &[]) };
++        }
++        self.target = Some(Target {
++            size,
++            format,
++            input,
++            half,
++            quarter,
++            eighth,
++            across,
++            glow,
++            output,
++            sets: [sets[0], sets[1], sets[2]],
++            fresh: true,
++        });
++        Ok(())
++    }
++
++    unsafe fn record(
++        &mut self,
++        cb: vk::CommandBuffer,
++        source: PresentSource,
++        encoded: vk::Format,
++        look: &Look,
++    ) -> Result<PresentSource, String> {
++        let size = (source.width, source.height);
++        self.target_for(size, encoded)?;
++        let device = &self.gpu.device;
++        let t = self.target.as_mut().expect("made above");
++        type Stage = vk::PipelineStageFlags;
++        type Access = vk::AccessFlags;
++        let order = |from: (Stage, Access), to: (Stage, Access)| unsafe {
++            let barrier = vk::MemoryBarrier::default().src_access_mask(from.1).dst_access_mask(to.1);
++            device.cmd_pipeline_barrier(cb, from.0, to.0, vk::DependencyFlags::empty(), &[barrier], &[], &[]);
++        };
++        let copied = (Stage::TRANSFER, Access::TRANSFER_WRITE);
++        let drawn = (Stage::COMPUTE_SHADER, Access::SHADER_WRITE);
++        let sampled = (Stage::COMPUTE_SHADER, Access::SHADER_READ);
++        if t.fresh {
++            let barriers = t.images().map(|i| {
++                vk::ImageMemoryBarrier::default()
++                    .old_layout(vk::ImageLayout::UNDEFINED)
++                    .new_layout(vk::ImageLayout::GENERAL)
++                    .dst_access_mask(Access::MEMORY_READ | Access::MEMORY_WRITE)
++                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
++                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
++                    .image(i.image)
++                    .subresource_range(color_range())
++            });
++            unsafe {
++                device.cmd_pipeline_barrier(
++                    cb,
++                    Stage::ALL_COMMANDS,
++                    Stage::ALL_COMMANDS,
++                    vk::DependencyFlags::empty(),
++                    &[],
++                    &[],
++                    &barriers,
++                )
++            };
++            t.fresh = false;
++        } else {
++            // The frame before this one is done with these images first.
++            order(
++                (Stage::TRANSFER | Stage::COMPUTE_SHADER, Access::TRANSFER_WRITE | Access::SHADER_WRITE),
++                (Stage::TRANSFER | Stage::COMPUTE_SHADER, Access::TRANSFER_WRITE | Access::SHADER_WRITE),
++            );
++        }
++
++        // A copy, not a blit: an sRGB frame keeps its bytes.
++        let region = vk::ImageCopy::default()
++            .src_subresource(super::present::whole_color())
++            .dst_subresource(super::present::whole_color())
++            .extent(vk::Extent3D { width: size.0, height: size.1, depth: 1 });
++        let general = vk::ImageLayout::GENERAL;
++        unsafe { device.cmd_copy_image(cb, source.image, general, t.input.image, general, &[region]) };
++        let glows = look.bloom > 0.0 || look.clarity != 0.0;
++        let smaller = [(&t.input, &t.half), (&t.half, &t.quarter), (&t.quarter, &t.eighth)];
++        for (from, to) in smaller.into_iter().filter(|_| glows) {
++            order(copied, (Stage::TRANSFER | Stage::COMPUTE_SHADER, Access::TRANSFER_READ | Access::SHADER_READ));
++            let region = vk::ImageBlit::default()
++                .src_subresource(super::present::whole_color())
++                .src_offsets(whole((from.width, from.height)))
++                .dst_subresource(super::present::whole_color())
++                .dst_offsets(whole((to.width, to.height)));
++            unsafe { device.cmd_blit_image(cb, from.image, general, to.image, general, &[region], vk::Filter::LINEAR) };
++        }
++        order(copied, sampled);
++
++        let dispatch = |pipeline: vk::Pipeline, set: vk::DescriptorSet, push: &[u8], over: &GpuImage| unsafe {
++            device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, pipeline);
++            device.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::COMPUTE, self.layout, 0, &[set], &[]);
++            device.cmd_push_constants(cb, self.layout, vk::ShaderStageFlags::COMPUTE, 0, push);
++            device.cmd_dispatch(cb, over.width.div_ceil(8), over.height.div_ceil(8), 1);
++        };
++        let blur = |vertical| BlurPush {
++            size: [t.glow.width as i32, t.glow.height as i32],
++            vertical,
++            threshold: look.threshold,
++        };
++        if glows {
++            dispatch(self.blur, t.sets[0], bytes(&blur(0)), &t.across);
++            order(drawn, sampled);
++            dispatch(self.blur, t.sets[1], bytes(&blur(1)), &t.glow);
++            order(drawn, sampled);
++        }
++        let grade = GradePush { size: [size.0 as i32, size.1 as i32], look: *look };
++        dispatch(self.grade, t.sets[2], bytes(&grade), &t.output);
++        order(drawn, (Stage::TRANSFER, Access::TRANSFER_READ));
++        Ok(PresentSource::from(&t.output))
++    }
++}
++
++#[cfg(test)]
++mod look_tests {
++    use super::*;
++
++    #[test]
++    fn a_look_file_is_read_and_kept_in_range() {
++        assert_eq!(parse(""), None);
++        assert_eq!(parse("bloom=0\nexposure=1"), None);
++        let look = parse("bloom = 0.5\nsharpen=9\nsaturation=nan\nnoise=1\ncontrast=x").unwrap();
++        assert_eq!((look.bloom, look.sharpen, look.saturation, look.contrast), (0.5, 1.0, 0.0, 0.0));
++    }
++
++    /// `LOOK_RAW=in.rgba LOOK_SIZE=WxH LOOK_TEXT=... LOOK_OUT=out.rgba`: draws a
++    /// real picture, and prints what the card takes for one frame. With
++    /// `LOOK_BGRA` the input is BGRA sRGB, as many programs present.
++    #[test]
++    #[ignore = "needs a picture and a real card"]
++    fn draw_a_picture() {
++        let var = |name| std::env::var(name).expect(name);
++        let size = var("LOOK_SIZE").split_once('x').map(|(w, h)| (w.parse().unwrap(), h.parse().unwrap())).unwrap();
++        let pixels = std::fs::read(var("LOOK_RAW")).unwrap();
++        let look = parse(&var("LOOK_TEXT")).expect("a look");
++        let gpu = crate::vulkan::adapters().unwrap()[0].gpu().unwrap();
++        let staging = gpu.create_buffer(pixels.len() as u64).unwrap();
++        unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), staging.contents, pixels.len()) };
++        let format = if std::env::var_os("LOOK_BGRA").is_some() { vk::Format::B8G8R8A8_SRGB } else { RGBA };
++        let frame = image(gpu, format, size, gpu::USAGE_SHADER_READ).unwrap();
++        let region = vk::BufferImageCopy::default()
++            .image_subresource(crate::swapchain::present::whole_color())
++            .image_extent(vk::Extent3D { width: size.0, height: size.1, depth: 1 });
++        let whole_barrier = |device: &ash::Device, cb, image, old| unsafe {
++            let barrier = vk::ImageMemoryBarrier::default()
++                .old_layout(old)
++                .new_layout(vk::ImageLayout::GENERAL)
++                .src_access_mask(vk::AccessFlags::MEMORY_WRITE)
++                .dst_access_mask(vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE)
++                .image(image)
++                .subresource_range(color_range());
++            let all = vk::PipelineStageFlags::ALL_COMMANDS;
++            device.cmd_pipeline_barrier(cb, all, all, vk::DependencyFlags::empty(), &[], &[], &[barrier]);
++        };
++        gpu.one_shot(|device, cb| {
++            whole_barrier(device, cb, frame.image, vk::ImageLayout::UNDEFINED);
++            unsafe { device.cmd_copy_buffer_to_image(cb, staging.buffer, frame.image, vk::ImageLayout::GENERAL, &[region]) };
++            whole_barrier(device, cb, frame.image, vk::ImageLayout::GENERAL);
++        })
++        .unwrap();
++        gpu.wait_queue_idle();
++        let draw = |times: u32| {
++            let started = Instant::now();
++            gpu.one_shot(|device, cb| {
++                for i in 0..times {
++                    let shown = unsafe { apply_look(gpu, cb, PresentSource::from(&frame), &look) };
++                    assert_ne!(shown.image, frame.image, "the look was not drawn");
++                    if i + 1 == times {
++                        unsafe {
++                            device.cmd_copy_image_to_buffer(cb, shown.image, vk::ImageLayout::GENERAL, staging.buffer, &[region])
++                        };
++                    }
++                }
++            })
++            .unwrap();
++            gpu.wait_queue_idle();
++            started.elapsed()
++        };
++        draw(200);
++        let (few, many) = (draw(100), draw(1100));
++        println!("one frame: {:.3} ms", (many - few).as_secs_f64());
++        let out = unsafe { std::slice::from_raw_parts(staging.contents, pixels.len()) };
++        std::fs::write(var("LOOK_OUT"), out).unwrap();
++    }
++}
+diff --git a/crates/metal/src/swapchain/mod.rs b/crates/metal/src/swapchain/mod.rs
+index 48630cb..4068ce3 100644
+--- a/crates/metal/src/swapchain/mod.rs
++++ b/crates/metal/src/swapchain/mod.rs
+@@ -1,6 +1,7 @@
+ mod corners;
+ mod present;
+ mod scene;
++mod look;
+ mod upscale;
+ use scene::{SceneBlender, SceneLayer, ScenePlacement, ScenePrepared, SceneRollbackLayer};
+ #[cfg(test)]
+@@ -4678,6 +4679,7 @@ impl Swapchain {
+                     .begin_command_buffer(command_buffer, &begin)
+                     .map_err(|e| format!("vkBeginCommandBuffer failed: {e:?}"))?;
+                 prepare_source(device, command_buffer, source.image);
++                let source = look::apply(self.gpu, command_buffer, source);
+                 // A previous window presentation may still be reading the
+                 // accumulator (transfer or corners compute), even when its layer
+                 // writes have finished. Order those reads before a new write.
+@@ -5953,6 +5955,10 @@ impl Swapchain {
+         // named below belongs to this device.
+         unsafe {
+             prepare_source(device, command_buffer, source.image);
++            let source = match transfers.direct.is_some() || !transfers.layer.is_empty() {
++                true => look::apply(self.gpu, command_buffer, source),
++                false => source,
++            };
+             let whole = [
+                 vk::Offset3D { x: 0, y: 0, z: 0 },
+                 vk::Offset3D {
+diff --git a/crates/metal/src/swapchain/upscale.rs b/crates/metal/src/swapchain/upscale.rs
+index 31f439a..f7bc06e 100644
+--- a/crates/metal/src/swapchain/upscale.rs
++++ b/crates/metal/src/swapchain/upscale.rs
+@@ -13,7 +13,7 @@ use ash::vk;
+ 
+ use crate::gpu::{self, Gpu, GpuBuffer, GpuImage, ImageDescription};
+ 
+-mod data {
++pub(super) mod data {
+     include!(concat!(env!("OUT_DIR"), "/upscale.rs"));
+     include!(concat!(env!("OUT_DIR"), "/ravu_size.rs"));
+ }
+@@ -136,7 +136,7 @@ pub(super) unsafe fn blit(
+     }
+ }
+ 
+-fn image(gpu: &Gpu, format: vk::Format, (width, height): (u32, u32), usage: u64) -> Result<GpuImage, String> {
++pub(super) fn image(gpu: &Gpu, format: vk::Format, (width, height): (u32, u32), usage: u64) -> Result<GpuImage, String> {
+     gpu.create_image(&ImageDescription {
+         image_type: vk::ImageType::TYPE_2D,
+         view_type: vk::ImageViewType::TYPE_2D,
+@@ -153,7 +153,7 @@ fn image(gpu: &Gpu, format: vk::Format, (width, height): (u32, u32), usage: u64)
+     })
+ }
+ 
+-fn color_range() -> vk::ImageSubresourceRange {
++pub(super) fn color_range() -> vk::ImageSubresourceRange {
+     vk::ImageSubresourceRange {
+         aspect_mask: vk::ImageAspectFlags::COLOR,
+         base_mip_level: 0,
+diff --git a/crates/metal/upscale/look_blur.comp b/crates/metal/upscale/look_blur.comp
+new file mode 100644
+index 0000000..5a19f86
+--- /dev/null
++++ b/crates/metal/upscale/look_blur.comp
+@@ -0,0 +1,32 @@
++#version 450
++
++// One direction of the glow behind the picture: a wide blur of an eighth-size
++// copy. `rgb` is the light above the threshold, `a` the local brightness.
++layout(local_size_x = 8, local_size_y = 8) in;
++layout(set = 0, binding = 0) uniform sampler2D src;
++layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D dst;
++layout(push_constant) uniform Params {
++    ivec2 size;
++    int vertical;
++    float threshold;
++} p;
++
++void main() {
++    ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
++    if (any(greaterThanEqual(pos, p.size))) return;
++    ivec2 along = p.vertical != 0 ? ivec2(0, 1) : ivec2(1, 0);
++    vec4 sum = vec4(0.0);
++    float total = 0.0;
++    for (int i = -9; i <= 9; i++) {
++        vec4 c = texelFetch(src, clamp(pos + along * i, ivec2(0), p.size - 1), 0);
++        if (p.vertical == 0) {
++            float bright = max(c.r, max(c.g, c.b));
++            float keep = smoothstep(p.threshold, 1.0, bright);
++            c = vec4(c.rgb * c.rgb * keep, dot(c.rgb, vec3(0.299, 0.587, 0.114)));
++        }
++        float w = exp(-float(i * i) / 32.0);
++        sum += c * w;
++        total += w;
++    }
++    imageStore(dst, pos, sum / total);
++}
+diff --git a/crates/metal/upscale/look_grade.comp b/crates/metal/upscale/look_grade.comp
+new file mode 100644
+index 0000000..14cd6f9
+--- /dev/null
++++ b/crates/metal/upscale/look_grade.comp
+@@ -0,0 +1,62 @@
++#version 450
++
++// The look itself, in one pass at the picture's own size: sharpening, local
++// contrast, glow, a soft shoulder, and colour.
++layout(local_size_x = 8, local_size_y = 8) in;
++layout(set = 0, binding = 0) uniform sampler2D src;
++layout(set = 0, binding = 1, rgba8) uniform writeonly image2D dst;
++layout(set = 0, binding = 2) uniform sampler2D glow;
++layout(push_constant) uniform Params {
++    ivec2 size;
++    float exposure;
++    float bloom;
++    float contrast;
++    float clarity;
++    float sharpen;
++    float saturation;
++    float warmth;
++    float split_tone;
++    float vignette;
++} p;
++
++const vec3 LUMA = vec3(0.299, 0.587, 0.114);
++
++vec3 at(ivec2 pos) { return texelFetch(src, clamp(pos, ivec2(0), p.size - 1), 0).rgb; }
++
++void main() {
++    ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
++    if (any(greaterThanEqual(pos, p.size))) return;
++    vec2 uv = (vec2(pos) + 0.5) / vec2(p.size);
++    vec3 c = at(pos);
++
++    // Sharpen by the room the neighbourhood has, so hard edges and text stay clean.
++    vec3 n = at(pos + ivec2(0, -1)), s = at(pos + ivec2(0, 1));
++    vec3 w = at(pos + ivec2(-1, 0)), e = at(pos + ivec2(1, 0));
++    vec3 lo = min(c, min(min(n, s), min(w, e))), hi = max(c, max(max(n, s), max(w, e)));
++    vec3 room = sqrt(clamp(min(lo, 1.0 - hi) / max(hi, vec3(0.004)), 0.0, 1.0));
++    vec3 k = -0.16 * p.sharpen * room;
++    c = clamp((c + k * (n + s + w + e)) / (1.0 + 4.0 * k), lo, hi);
++
++    float l = dot(c, LUMA);
++    // Not drawn, and so not read, when nothing asks for it.
++    vec4 around = p.bloom > 0.0 || p.clarity != 0.0 ? texture(glow, uv) : vec4(0.0, 0.0, 0.0, l);
++    c *= 1.0 + p.clarity * clamp(l - around.a, -0.35, 0.35) * 4.0 * l * (1.0 - l);
++
++    // Light is added on linear values. Square and root stand in for the curve.
++    vec3 x = c * c * p.exposure * vec3(1.0 + 0.25 * p.warmth, 1.0, 1.0 - 0.45 * p.warmth);
++    x += p.bloom * around.rgb;
++    const float knee = 0.9;
++    x = mix(x, knee + (1.0 - knee) * (1.0 - exp((knee - x) / (1.0 - knee))), step(knee, x));
++    c = sqrt(max(x, 0.0));
++
++    c = mix(c, c * c * (3.0 - 2.0 * c), p.contrast);
++    l = dot(c, LUMA);
++    float spread = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
++    c = mix(vec3(l), c, 1.0 + p.saturation * (1.0 - 0.7 * spread));
++    // Cool shadows against warm light; black and white keep their colour.
++    c += p.split_tone * 4.0 * l * (1.0 - l) * mix(vec3(-0.05, 0.0, 0.06), vec3(0.05, 0.01, -0.06), l);
++    c *= 1.0 - p.vignette * smoothstep(0.35, 0.85, length(uv - 0.5));
++    // Half a step of noise hides the bands a gradient would show.
++    c += (fract(52.9829189 * fract(dot(vec2(pos), vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
++    imageStore(dst, pos, vec4(clamp(c, 0.0, 1.0), 1.0));
++}

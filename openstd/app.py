@@ -218,6 +218,7 @@ class Window(Adw.ApplicationWindow):
 
     def save(self):
         self.s.save()
+        engine.write_look(self.s)
         self.seen = self.stamp()
 
     def reload(self):

@@ -67,6 +67,7 @@ def main(argv):
         s = Settings()
         s.preset(args[0])
         s.save()
+        engine.write_look(s)
         print(f"Προφίλ: {args[0]}")
         return 0
     if cmd == "import-stud":

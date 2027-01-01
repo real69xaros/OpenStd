@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 
 from . import paths
-from .settings import Settings
+from .settings import LOOKS, Settings
 
 PRODUCTS = {
     "player": dict(name="Roblox", binary="MacPlayer", zip="RobloxPlayer.zip", app="RobloxPlayer.app", exe="RobloxPlayer",
@@ -387,6 +387,25 @@ CODE_LOADERS = {"VK_LAYER_PATH", "VK_ADD_LAYER_PATH", "VK_IMPLICIT_LAYER_PATH", 
                 "VK_LOADER_LAYERS_ENABLE", "VK_ICD_FILENAMES", "VK_DRIVER_FILES", "VK_ADD_DRIVER_FILES", "SDL_DYNAMIC_API"}
 
 
+def look_text(values):
+    """The chosen look as the runtime reads it; empty when shaders are off."""
+    k = values.get("shader_strength", 100) / 100
+    look = LOOKS.get(values.get("shader"), {})
+    scaled = {"exposure": lambda v: 1 + (v - 1) * k, "threshold": lambda v: v}
+    return "".join(f"{name}={scaled.get(name, lambda v: v * k)(v):.3f}\n" for name, v in look.items())
+
+
+def write_look(s):
+    """Hand the chosen shaders to the runtime, which reads the file again when it changes."""
+    text = look_text(s.values["player"])
+    try:
+        if paths.LOOK.read_text() == text:
+            return
+    except OSError:
+        pass
+    paths.write_atomic(paths.LOOK, text)
+
+
 def environment(s, product):
     v = s.values[product]
     env = {k: x for k, x in os.environ.items()
@@ -417,6 +436,9 @@ def environment(s, product):
 
     if v["render_scale"] < 100:
         env.update(ROSEMARY_RENDER_SCALE=str(v["render_scale"] / 100), ROSEMARY_UPSCALER=v["upscaler"])
+    if product == "player":   # named even when off, so a look can be turned on during a game
+        write_look(s)
+        env["ROSEMARY_LOOK_FILE"] = str(paths.LOOK)
     queue, direct = v.get("frame_queue", 0), v.get("direct_present", False)
     if queue:
         env["ROSEMARY_SWAPCHAIN_IMAGES"] = str(queue)
