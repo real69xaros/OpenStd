@@ -19,6 +19,7 @@ Measured on one laptop (i5-12450H, RTX 3050 4 GB, 2560x1440), standing still in 
 - **Memory:** compresses memory Studio is not using (zram), and can turn off Script Analysis, which uses many GB in places with thousands of scripts.
 - **Processor:** a fast core for the game's main thread, and a priority for each program.
 - **Settings for one place:** a place can have its own profile. "Ρεκόρ FPS" is for places about the number: tiny window, lowest picture.
+- **Ultra Realistic preset:** the highest graphics, textures and model detail with 4x MSAA at full resolution. About 180 FPS in one light place at 2560x1440; heavy places run lower.
 - **Longer frame queue:** `mailbox` no longer holds the frame rate at a small multiple of the display's refresh rate.
 - **Direct presentation:** frames go to the screen without an extra copy. In one place, full window and full resolution on a 144 Hz laptop screen: 649-675 FPS instead of 575-578. Turn it off if camera motion looks uneven.
 - **Stuck graphics card link:** the window tells you when the card stays at the slowest PCIe speed while you play, which can cut the frame rate to a fraction.

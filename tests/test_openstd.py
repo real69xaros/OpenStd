@@ -31,6 +31,16 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(Settings().dump(), s.dump())
         self.assertEqual(stat.S_IMODE(paths.SETTINGS.stat().st_mode), 0o600)
 
+    def test_the_realistic_preset_writes_the_highest_graphics(self):
+        s = Settings()
+        s.preset("Μέγιστα FPS")   # nothing low may survive the change
+        s.preset("Ultra Realistic")
+        for product in ("player", "studio"):
+            out = engine.flags(s, product)
+            self.assertEqual((out["DFIntDebugFRMQualityLevelOverride"], out["DFIntTextureQualityOverride"], out["FIntDebugForceMSAASamples"]), ("21", "3", "4"))
+            self.assertFalse({"FFlagDebugSkyGray", "DFFlagDebugPauseVoxelizer", "FIntFRMMaxGrassDistance"} & set(out))
+            self.assertEqual(s.get(product, "render_scale"), 100)
+
     def test_bad_values_fall_back(self):
         raw = {"player": {"render_scale": 9999, "gpu": "x", "sky": "no"}, "places": [{"place_id": "1;rm"}, 3]}
         paths.write_atomic(paths.SETTINGS, json.dumps(raw))

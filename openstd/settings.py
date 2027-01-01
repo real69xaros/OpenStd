@@ -112,6 +112,13 @@ PRESETS = {
                        mesh=-1, msaa=0, grass=True, sky=True, lighting=True, background_fps=120, main_core="auto", huge_pages=False, gamemode=True),
         "studio": dict(quality=0, textures=-1, mesh=-1, msaa=0, grass=True, sky=True, background_fps=30, presentation="fifo", trim=True, trim_mb=4000),
     },
+    "Ultra Realistic": {   # the best picture Roblox has, on a pipeline that wastes no frames
+        "player": dict(render_scale=100, presentation="mailbox", direct_present=True, frame_queue=8, fps_cap=0, frame_generation=0, quality=21,
+                       textures=3, mesh=9, msaa=4, grass=True, sky=True, lighting=True, small_window=False, background_fps=0, main_core="1",
+                       huge_pages=False, gamemode=True),
+        "studio": dict(render_scale=100, quality=21, textures=3, mesh=9, msaa=4, grass=True, sky=True, lighting=True, background_fps=5,
+                       presentation="fifo", trim=True, trim_mb=4000),
+    },
 }
 
 RECORD = "Ρεκόρ FPS"
