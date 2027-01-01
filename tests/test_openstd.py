@@ -78,6 +78,27 @@ class LaunchTest(unittest.TestCase):
                 del os.environ[k]
         self.assertFalse(set(bad) & set(env))
 
+    def test_direct_frames_leave_enough_to_draw_into(self):
+        s = Settings()
+        s.set("player", "direct_present", True)
+        for queue, drawables in ((0, "4"), (5, "4"), (8, "4")):
+            s.set("player", "frame_queue", queue)
+            self.assertEqual(engine.environment(s, "player")["ROSEMARY_METAL_DRAWABLES"], drawables)
+        self.assertNotIn("ROSEMARY_DIRECT_PRESENT", engine.environment(s, "studio"))
+
+    def test_slow_link_is_only_a_card_that_could_do_better(self):
+        for now, best, slow in (("2.5", "16.0", True), ("16.0", "16.0", False), ("2.5", "2.5", False), ("Unknown", "16.0", False)):
+            root = Path(tempfile.mkdtemp(dir=TMP))
+            for card, vendor, a, b in (("card0", "0x8086", "2.5", "2.5"), ("card1", "0x10de", now, best)):
+                d = root / card / "device"
+                d.mkdir(parents=True)
+                (d / "vendor").write_text(vendor)
+                (d / "current_link_speed").write_text(a + " GT/s PCIe")
+                (d / "max_link_speed").write_text(b + " GT/s PCIe")
+            self.assertEqual(engine.slow_link(root=str(root)), slow, now)
+            self.assertFalse(engine.slow_link("intel", str(root)))
+        self.assertFalse(engine.slow_link(root="/nowhere"))
+
     def test_links(self):
         self.assertEqual(engine.product_of(engine.link_for("player", "1")), "player")
         self.assertEqual(engine.product_of(engine.link_for("studio", "1", "2")), "studio")
@@ -94,6 +115,37 @@ class LaunchTest(unittest.TestCase):
         self.assertEqual((h["fps"], h["vram"]), (54, 1.7))
         (paths.LOGS / "player-1.log").write_text(line.replace("video memory 1.7 of 2.3 GB", "GPU 8%"))
         self.assertEqual((engine.health("player")["fps"], engine.health("player")["vram"]), (54, 0))
+
+    def test_join_watch_reads_only_what_is_new(self):
+        log = Path(tempfile.mkdtemp(dir=TMP)) / "a.log"
+        log.write_text("start\nGame join fai")
+        watch = engine.JoinWatch(log)
+        self.assertIsNone(watch.look())
+        with open(log, "a") as f:
+            f.write("led: Not authorized to join\n")
+        self.assertIn("κύριο place", watch.look())
+        log.write_text("x\nReplicator created for player\n")
+        self.assertEqual(engine.JoinWatch(log).look(), "")
+
+    def test_running_survives_a_reused_process_id(self):
+        names = {7: "player"}
+        with mock.patch.object(engine, "_product", names.get), mock.patch.object(engine.os, "listdir", return_value=["7", "9", "self"]):
+            engine._known.clear()
+            self.assertEqual(engine.running_all(), {"player": 7})
+            names.clear()
+            names[9] = "player"
+            self.assertEqual(engine.running("player"), 9)
+            names.clear()
+            self.assertIsNone(engine.running("player"))
+
+    def test_nothing_is_swept_while_the_other_program_starts(self):
+        with mock.patch.object(engine, "running_all", return_value={}), mock.patch.object(engine.subprocess, "run") as stop:
+            with engine.claim("studio"):
+                self.assertIsNone(engine.claim("studio"))
+                engine.sweep("player")
+            stop.assert_not_called()
+            engine.sweep("player")
+            stop.assert_called_once()
 
 
 class UnpackTest(unittest.TestCase):

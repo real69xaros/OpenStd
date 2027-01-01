@@ -16,6 +16,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 
 from . import paths
@@ -45,24 +46,38 @@ class Problem(Exception):
 
 
 # ---- processes
+def _product(pid):
+    """Which of our programs a process is, if any."""
+    try:
+        with open(f"/proc/{pid}/comm", "rb") as f:
+            if f.read().strip().lower() != b"main":
+                return None
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            args = f.read().decode(errors="replace").split("\0")
+    except OSError:
+        return None
+    return next((p for p, v in PRODUCTS.items() if any(a.endswith(f"MacOS/{v['exe']}") for a in args)), None)
+
+
+_known = {}
+
+
+def running_all():
+    """{product: process id} for what is open, whichever launcher started it. Looks through every process only when it has to."""
+    if len(_known) < len(PRODUCTS) or any(_product(pid) != p for p, pid in _known.items()):
+        found = {}
+        for pid in sorted(int(d) for d in os.listdir("/proc") if d.isdigit()):
+            if (p := _product(pid)) and p not in found:
+                found[p] = pid
+        _known.clear()
+        _known.update(found)
+    return dict(_known)
+
+
 def running(product):
-    """The process id of an open Roblox or Studio, whichever launcher started it."""
-    want = f"MacOS/{PRODUCTS[product]['exe']}"
-    found = []
-    for d in os.listdir("/proc"):
-        if not d.isdigit():
-            continue
-        try:
-            with open(f"/proc/{d}/comm") as f:
-                if f.read().strip().lower() != "main":
-                    continue
-            with open(f"/proc/{d}/cmdline", "rb") as f:
-                args = f.read().decode(errors="replace").split("\0")
-        except OSError:
-            continue
-        if any(a.endswith(want) for a in args):
-            found.append(int(d))
-    return min(found) if found else None
+    """The process id of an open Roblox or Studio, or None."""
+    pid = _known.get(product)
+    return pid if pid and _product(pid) == product else running_all().get(product)
 
 
 def memory(pid):
@@ -160,14 +175,11 @@ def manifest(app):
             rel = f.relative_to(app).as_posix()
             if "/ClientSettings/" in rel or f.is_dir() and not f.is_symlink():
                 continue
-            h = hashlib.sha256()
             if f.is_symlink():
-                h.update(os.readlink(f).encode())
+                out[rel] = hashlib.sha256(os.readlink(f).encode()).hexdigest()
             else:
                 with open(f, "rb") as src:
-                    while chunk := src.read(1 << 20):
-                        h.update(chunk)
-            out[rel] = h.hexdigest()
+                    out[rel] = hashlib.file_digest(src, "sha256").hexdigest()
     return out
 
 
@@ -197,18 +209,22 @@ def unpack(archive, into):
         target.symlink_to(to)
 
 
+def is_intact(product, build):
+    try:
+        return json.loads((paths.APPS / product / build / "manifest.json").read_text()) == manifest(app_dir(product, build))
+    except (OSError, ValueError):
+        return False
+
+
 def update(product, say):
     """Install or update from Roblox's own servers. Returns the app folder."""
     p, have = PRODUCTS[product], installed(product)
     home = paths.APPS / product
-    intact = False
-    if have:
-        try:
-            intact = json.loads((home / have[0] / "manifest.json").read_text()) == manifest(app_dir(product, have[0]))
-        except (OSError, ValueError):
-            pass
     say(f"Ελέγχω για νέα έκδοση του {p['name']}…")
-    now = served(product)
+    with ThreadPoolExecutor(1) as side:   # the files are checked while Roblox's server answers
+        asked = side.submit(served, product)
+        intact = bool(have) and is_intact(product, have[0])
+        now = asked.result()
     if have and intact and (now is None or now[0] == have[0]):
         return app_dir(product, have[0])
     if now is None:
@@ -328,13 +344,36 @@ def slow_cpus():
         return ""
 
 
+VENDORS = {"0x10de": "nvidia", "0x8086": "intel", "0x1002": "amd"}
+
+
+def pick_card(wanted, present):
+    return wanted if wanted in present else next((g for g in ("nvidia", "amd", "intel") if g in present), None)
+
+
+def slow_link(wanted="auto", root="/sys/class/drm"):
+    """Whether the card in use talks to the computer at the slowest PCIe speed though it can do far better.
+    Normal while it rests. Under load it is stuck, and every frame for a laptop's own screen has to squeeze through."""
+    cards = {}
+    for f in sorted(glob.glob(f"{root}/card[0-9]/device/vendor")):
+        try:
+            cards.setdefault(VENDORS.get(Path(f).read_text().strip()), Path(f).parent)
+        except OSError:
+            pass
+    card = cards.get(pick_card(wanted, cards))
+    try:
+        now, best = (float((card / f"{k}_link_speed").read_text().split()[0]) for k in ("current", "max"))
+    except (TypeError, OSError, ValueError, IndexError):
+        return False
+    return now <= 2.5 and best >= 8
+
+
 def gpu_drivers():
     """vendor -> Vulkan driver file, for the cards that are really here"""
-    vendors = {"0x10de": "nvidia", "0x8086": "intel", "0x1002": "amd"}
     files = {"nvidia": ("nvidia_icd*.json",), "intel": ("intel_icd*.json",), "amd": ("radeon_icd*.json", "amd_icd64.json")}
     out = {}
     for f in glob.glob("/sys/class/drm/card[0-9]/device/vendor"):
-        name = vendors.get(Path(f).read_text().strip())
+        name = VENDORS.get(Path(f).read_text().strip())
         for root in ("/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"):
             for pattern in files.get(name, ()):
                 for hit in sorted(glob.glob(f"{root}/{pattern}")):
@@ -370,7 +409,7 @@ def environment(s, product):
         env["SDL_VIDEO_DRIVER"] = "x11" if v["backend"] == "x11" and env.get("DISPLAY") else "wayland"
 
     drivers = gpu_drivers()
-    card = v["gpu"] if v["gpu"] in drivers else next((g for g in ("nvidia", "amd", "intel") if g in drivers), None)
+    card = pick_card(v["gpu"], drivers)
     if card:
         env["VK_DRIVER_FILES"] = drivers[card]
         if card == "nvidia":
@@ -378,8 +417,13 @@ def environment(s, product):
 
     if v["render_scale"] < 100:
         env.update(ROSEMARY_RENDER_SCALE=str(v["render_scale"] / 100), ROSEMARY_UPSCALER=v["upscaler"])
-    if v.get("frame_queue"):
-        env.update(ROSEMARY_SWAPCHAIN_IMAGES=str(v["frame_queue"]), ROSEMARY_METAL_DRAWABLES=str(max(3, v["frame_queue"] // 2)))
+    queue, direct = v.get("frame_queue", 0), v.get("direct_present", False)
+    if queue:
+        env["ROSEMARY_SWAPCHAIN_IMAGES"] = str(queue)
+    if direct:
+        env["ROSEMARY_DIRECT_PRESENT"] = "1"
+    if queue or direct:   # a frame shown directly is held until the next one, so Roblox gets one more to draw into
+        env["ROSEMARY_METAL_DRAWABLES"] = str(max(4 if direct else 3, queue // 2))
     if v["presentation"] in ("mailbox", "immediate"):
         env["ROSEMARY_SCREEN_REFRESH_RATE"] = "9999"   # told the screen's own rate, Roblox never goes above it
     if product == "studio" and v["fps_cap"]:
@@ -566,13 +610,16 @@ HEALTH = re.compile(r"health: (\d+) fps, slowest second (\d+), longest pause (\d
 
 
 def health(product):
-    """What Roblox last reported about itself, once a minute."""
+    """What Roblox last reported about itself, every five seconds."""
     logs = sorted(paths.LOGS.glob(f"{product}-*.log"))
     if not logs or time.time() - logs[-1].stat().st_mtime > 30:
         return None
-    with open(logs[-1], "rb") as f:
-        f.seek(max(0, os.path.getsize(logs[-1]) - 400_000))
-        hits = HEALTH.findall(f.read().decode(errors="replace"))
+    hits = []
+    for tail in (32_000, 400_000):   # the last line is nearly always close to the end
+        with open(logs[-1], "rb") as f:
+            f.seek(max(0, os.path.getsize(logs[-1]) - tail))
+            if hits := HEALTH.findall(f.read().decode(errors="replace")):
+                break
     if not hits:
         return None
     fps, low, pause, main, cpu, used, budget = hits[-1]
@@ -612,17 +659,64 @@ def shrink_window(product, log):
         print(f"Το παράθυρο έμεινε όπως είναι: {e}")
 
 
+class JoinWatch:
+    """Reads the log as it grows, until Roblox has entered the place it was sent to or been refused."""
+
+    def __init__(self, log):
+        self.log, self.at, self.text = log, 0, ""
+
+    def look(self):
+        """None while undecided, "" once inside, or what to tell the user."""
+        with open(self.log, "rb") as f:
+            f.seek(self.at)
+            new = f.read()
+        self.at += len(new)
+        self.text = self.text[-4000:] + new.decode(errors="replace")   # a line can arrive in two parts
+        if "Game join failed" in self.text:
+            refused = "Not authorized to join" in self.text or "join restrictions" in self.text
+            return ("Το παιχνίδι δεν δέχεται απευθείας είσοδο σε αυτό το place. Μπες πρώτα στο κύριο place του."
+                    if refused else "Το Roblox δεν μπήκε στο place.")
+        return "" if "Replicator created" in self.text else None
+
+
+def claim(product, wait=0):
+    """The lock a launch holds from its first step until Roblox has closed; None when another one has it."""
+    paths.RUN.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock, until = open(paths.RUN / f"{product}.lock", "w"), time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except OSError:
+            if time.monotonic() >= until:
+                lock.close()
+                return None
+            time.sleep(0.2)
+
+
+def sweep(product):
+    """Stop the helpers Roblox leaves behind, once neither program is open or starting.
+    They hold memory, and after an update they would serve the new runtime with the old one."""
+    other = claim(next(p for p in PRODUCTS if p != product))
+    if not other:
+        return
+    with other:
+        if not running_all() and shutil.which("systemctl"):
+            try:
+                subprocess.run(["systemctl", "--user", "stop", *(f"openstd-{p}-*.scope" for p in PRODUCTS)],
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+            except subprocess.TimeoutExpired:
+                pass
+
+
 def run(product, link="", say=print):
     """Everything from the click to Roblox closing. Returns its exit code."""
     name = PRODUCTS[product]["name"]
-    paths.RUN.mkdir(parents=True, exist_ok=True, mode=0o700)
-    lock = open(paths.RUN / f"{product}.lock", "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        raise Problem(f"Το {name} είναι ήδη ανοιχτό ή ξεκινάει.")
     if running(product):
         raise Problem(f"Το {name} είναι ήδη ανοιχτό.")
+    lock = claim(product, wait=5)   # the other program may be sweeping up
+    if not lock:
+        raise Problem(f"Το {name} είναι ήδη ανοιχτό ή ξεκινάει.")
     s = Settings()
     if product == "player" and (profile := s.for_place(place_of(link))):
         say(f"Προφίλ για αυτό το place: {profile}")
@@ -644,9 +738,10 @@ def run(product, link="", say=print):
         cmd = ["gamemoderun", *cmd]
     if shutil.which("systemd-run"):   # a group of its own, for its memory and its share of the processor
         cmd = ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit=openstd-{product}-{os.getpid()}",
-               "-p", f"CPUWeight={v['cpu_weight']}", "--", *cmd]
+               "-p", f"CPUWeight={v['cpu_weight']}", "-p", "TimeoutStopSec=3", "--", *cmd]
     say(f"Ξεκινάω το {name}…")
-    child, trimmer, told = None, None, not link
+    child, trimmer = None, None
+    join = JoinWatch(log) if product == "player" and link else None
 
     def stop(*_):
         pid = running(product)
@@ -662,12 +757,12 @@ def run(product, link="", say=print):
             threading.Thread(target=shrink_window, args=(product, log), daemon=True).start()
         while child.poll() is None:
             try:
-                child.wait(5 if not told else 15)
+                child.wait(5 if join else 15)
             except subprocess.TimeoutExpired:
-                if not told and "Game join failed" in (text := log.read_text(errors="replace")):
-                    told = True
-                    say("Το παιχνίδι δεν δέχεται απευθείας είσοδο σε αυτό το place. Μπες πρώτα στο κύριο place του."
-                        if "Not authorized to join" in text or "join restrictions" in text else "Το Roblox δεν μπήκε στο place.")
+                if join and (answer := join.look()) is not None:
+                    join = None
+                    if answer:
+                        say(answer)
                 s.load()
                 pid = running(product)
                 if not pid or not s.get(product, "trim"):
@@ -681,6 +776,7 @@ def run(product, link="", say=print):
                 if may_trim(product):
                     trimmer.step(s.get(product, "trim_mb"))
     finally:
+        sweep(product)
         lock_login(product)
         if s.keep_history and product == "player":
             remember(log)

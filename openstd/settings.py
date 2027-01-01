@@ -48,6 +48,8 @@ OPTIONS = (
     O("presentation", "Εικόνα", "Συγχρονισμός οθόνης", "Mailbox: πολλά FPS χωρίς σκίσιμο της εικόνας",
       "mailbox", "fifo", {"mailbox": "Mailbox", "immediate": "Χωρίς συγχρονισμό", "fifo": "VSync", "fifo_relaxed": "Adaptive VSync"}),
     O("frame_queue", "Εικόνα", "Καρέ σε αναμονή", "Με λίγα, τα FPS κολλάνε σε πολλαπλάσιο των Hz της οθόνης. 0 = αυτόματα", 0, None, range=(0, 8, 1)),
+    O("direct_present", "Εικόνα", "Άμεση παρουσίαση", "Κάθε καρέ πάει στην οθόνη χωρίς ενδιάμεσο αντίγραφο. Ξεκουράζει την κάρτα. Κλείσ' το αν η κάμερα δεν κινείται ομαλά",
+      False, None),
     O("fps_cap", "Εικόνα", "Όριο FPS", "0 = χωρίς όριο. Στο Studio ισχύει όταν το κοιτάς", 0, 120, range=(0, 1000, 10)),
     O("frame_generation", "Εικόνα", "Παραγωγή καρέ (OpenFG)", "Βάζει ενδιάμεσα καρέ. Δείχνει πιο ομαλό, αλλά τρώει κάρτα και τα πραγματικά FPS πέφτουν",
       0, None, {0: "Κλειστή", 2: "2x", 3: "3x", 4: "4x"}),
@@ -96,17 +98,17 @@ BY_KEY = {o.key: o for o in OPTIONS}
 
 PRESETS = {
     "Μέγιστα FPS": {
-        "player": dict(render_scale=50, upscaler="sgsr-ed", presentation="mailbox", fps_cap=0, frame_generation=0, quality=1, textures=0,
+        "player": dict(render_scale=50, upscaler="sgsr-ed", presentation="mailbox", direct_present=True, fps_cap=0, frame_generation=0, quality=1, textures=0,
                        mesh=0, msaa=1, grass=False, sky=False, lighting=True, background_fps=0, main_core="1", huge_pages=False, gamemode=True),
         "studio": dict(quality=1, textures=1, mesh=-1, msaa=1, grass=False, sky=False, background_fps=5, presentation="fifo", trim=True, trim_mb=2000),
     },
     "Ισορροπία": {
-        "player": dict(render_scale=70, upscaler="sgsr-ed", presentation="mailbox", fps_cap=0, frame_generation=0, quality=4, textures=1,
+        "player": dict(render_scale=70, upscaler="sgsr-ed", presentation="mailbox", direct_present=False, fps_cap=0, frame_generation=0, quality=4, textures=1,
                        mesh=-1, msaa=1, grass=False, sky=True, lighting=True, background_fps=120, main_core="auto", huge_pages=False, gamemode=True),
         "studio": dict(quality=3, textures=1, mesh=-1, msaa=1, grass=False, sky=True, background_fps=10, presentation="fifo", trim=True, trim_mb=2500),
     },
     "Ποιότητα": {
-        "player": dict(render_scale=100, presentation="mailbox", fps_cap=0, frame_generation=0, quality=0, textures=-1,
+        "player": dict(render_scale=100, presentation="mailbox", direct_present=False, fps_cap=0, frame_generation=0, quality=0, textures=-1,
                        mesh=-1, msaa=0, grass=True, sky=True, lighting=True, background_fps=120, main_core="auto", huge_pages=False, gamemode=True),
         "studio": dict(quality=0, textures=-1, mesh=-1, msaa=0, grass=True, sky=True, background_fps=30, presentation="fifo", trim=True, trim_mb=4000),
     },
@@ -115,7 +117,7 @@ PRESETS = {
 RECORD = "Ρεκόρ FPS"
 # What a place can use instead of the usual Roblox settings. The record is only for places which are about the number.
 PLACE_PROFILES = {**{name: p["player"] for name, p in PRESETS.items()}, RECORD: {
-    **PRESETS["Μέγιστα FPS"]["player"], "background_fps": 0, "frame_queue": 8,
+    **PRESETS["Μέγιστα FPS"]["player"], "background_fps": 0, "frame_queue": 8, "direct_present": False,
     "render_scale": 25, "upscaler": "none", "small_window": True, "fast_wait": False}}
 
 

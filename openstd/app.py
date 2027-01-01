@@ -10,6 +10,7 @@ from pathlib import Path
 
 import gi
 
+os.environ.setdefault("GSK_RENDERER", "cairo")   # a small still window: no need to keep the graphics card awake
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_foreign("cairo")
@@ -124,7 +125,7 @@ class Card(Gtk.Box):
         if self.child or engine.running(self.product):
             self.win.toast(f"Το {NAMES[self.product]} είναι ήδη ανοιχτό.")
             return
-        env = {**os.environ, "PYTHONPATH": str(Path(__file__).parent.parent), "PYTHONUNBUFFERED": "1"}
+        env = {**{k: v for k, v in os.environ.items() if k != "GSK_RENDERER"}, "PYTHONPATH": str(Path(__file__).parent.parent), "PYTHONUNBUFFERED": "1"}
         try:   # a process of its own: closing this window does not close Roblox
             self.child = subprocess.Popen([sys.executable, "-m", "openstd", self.product, *([link] if link else [])], env=env,
                                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -134,7 +135,7 @@ class Card(Gtk.Box):
             return
         self.text = "Ξεκινάει…"
         threading.Thread(target=self.follow, args=(self.child,), daemon=True).start()
-        self.tick()
+        self.win.tick()
 
     def follow(self, child):
         last = ""
@@ -147,13 +148,13 @@ class Card(Gtk.Box):
         if engine.running(self.product) and not text.startswith("Ξεκινάω"):
             self.win.toast(text)
         self.text = text
-        self.tick()
+        self.win.tick()
 
     def ended(self, code, last):
         self.child = None
         if code:
             self.win.toast(last or "Κάτι πήγε στραβά. Δες τα logs.")
-        self.tick()
+        self.win.tick()
 
     def clean(self):
         def work():
@@ -165,8 +166,7 @@ class Card(Gtk.Box):
             GLib.idle_add(self.win.toast, text)
         threading.Thread(target=work, daemon=True).start()
 
-    def tick(self):
-        pid = engine.running(self.product)
+    def tick(self, pid):
         _, ram, zram = engine.memory(pid) if pid else (0, 0, 0)
         h = engine.health(self.product) if pid else None
         if pid:
@@ -188,7 +188,7 @@ class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="OpenStd", default_width=1080, default_height=740)
         self.set_size_request(900, 600)
-        self.s, self.loading, self.rows = Settings(), False, {}
+        self.s, self.loading, self.rows, self.squeezed = Settings(), False, {}, 0
         self.toasts = Adw.ToastOverlay()
         self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120, hexpand=True, vexpand=True)
         self.pages = [("home", "Αρχική", self.build_home()), ("player", "Roblox", self.build_options("player")),
@@ -502,14 +502,20 @@ class Window(Adw.ApplicationWindow):
 
     def tick(self):
         self.reload()
-        for c in self.cards.values():
-            c.tick()
-        both = all(engine.running(p) for p in PRODUCTS)
+        open_now = engine.running_all()
+        for p, c in self.cards.items():
+            c.tick(open_now.get(p))
+        both = len(open_now) == len(PRODUCTS)
         v = self.s.values["studio"]
         slow = both and (v["background_fps"] == 0 or v["background_fps"] > 15)
-        self.warn.set_label("Τρέχουν μαζί, και το Studio τρώει κάρτα στο παρασκήνιο. Βάλε «FPS στο παρασκήνιο» στο 5 για περισσότερα FPS στο παιχνίδι.")
-        self.warn.set_visible(slow)
-        self.note.set_label("Οι ρυθμίσεις ισχύουν από το επόμενο άνοιγμα" if any(engine.running(p) for p in PRODUCTS) else "")
+        player = self.s.values["player"]
+        h = engine.health("player") if "player" in open_now and not player["fps_cap"] else None
+        self.squeezed = self.squeezed + 1 if h and h["fps"] > 30 and engine.slow_link(player["gpu"]) else 0
+        stuck = self.squeezed > 10   # twenty seconds: a card that only rested has sped up by then
+        self.warn.set_label("Η σύνδεση της κάρτας γραφικών έχει κολλήσει στην πιο αργή ταχύτητα (PCIe 1) και ρίχνει πολύ τα FPS. Κάνε επανεκκίνηση τον υπολογιστή."
+                            if stuck else "Τρέχουν μαζί, και το Studio τρώει κάρτα στο παρασκήνιο. Βάλε «FPS στο παρασκήνιο» στο 5 για περισσότερα FPS στο παιχνίδι.")
+        self.warn.set_visible(stuck or slow)
+        self.note.set_label("Οι ρυθμίσεις ισχύουν από το επόμενο άνοιγμα" if open_now else "")
         return True
 
 
