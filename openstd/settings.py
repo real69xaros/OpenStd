@@ -98,17 +98,17 @@ BY_KEY = {o.key: o for o in OPTIONS}
 
 PRESETS = {
     "Μέγιστα FPS": {
-        "player": dict(render_scale=50, upscaler="sgsr-ed", presentation="mailbox", direct_present=True, fps_cap=0, frame_generation=0, quality=1, textures=0,
+        "player": dict(render_scale=50, upscaler="sgsr-ed", presentation="mailbox", direct_present=True, frame_queue=8, fps_cap=0, frame_generation=0, quality=1, textures=0,
                        mesh=0, msaa=1, grass=False, sky=False, lighting=True, background_fps=0, main_core="1", huge_pages=False, gamemode=True),
         "studio": dict(quality=1, textures=1, mesh=-1, msaa=1, grass=False, sky=False, background_fps=5, presentation="fifo", trim=True, trim_mb=2000),
     },
     "Ισορροπία": {
-        "player": dict(render_scale=70, upscaler="sgsr-ed", presentation="mailbox", direct_present=False, fps_cap=0, frame_generation=0, quality=4, textures=1,
+        "player": dict(render_scale=70, upscaler="sgsr-ed", presentation="mailbox", direct_present=False, frame_queue=0, fps_cap=0, frame_generation=0, quality=4, textures=1,
                        mesh=-1, msaa=1, grass=False, sky=True, lighting=True, background_fps=120, main_core="auto", huge_pages=False, gamemode=True),
         "studio": dict(quality=3, textures=1, mesh=-1, msaa=1, grass=False, sky=True, background_fps=10, presentation="fifo", trim=True, trim_mb=2500),
     },
     "Ποιότητα": {
-        "player": dict(render_scale=100, presentation="mailbox", direct_present=False, fps_cap=0, frame_generation=0, quality=0, textures=-1,
+        "player": dict(render_scale=100, presentation="mailbox", direct_present=False, frame_queue=0, fps_cap=0, frame_generation=0, quality=0, textures=-1,
                        mesh=-1, msaa=0, grass=True, sky=True, lighting=True, background_fps=120, main_core="auto", huge_pages=False, gamemode=True),
         "studio": dict(quality=0, textures=-1, mesh=-1, msaa=0, grass=True, sky=True, background_fps=30, presentation="fifo", trim=True, trim_mb=4000),
     },
