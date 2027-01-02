@@ -49,14 +49,15 @@ def main(argv):
             raise engine.Problem("Δεν είναι ανοιχτό ούτε το Roblox ούτε το Studio.")
         return 0
     if cmd == "status":
+        open_now = engine.running_all()
         for p in PRODUCTS:
-            pid, name = engine.running(p), engine.PRODUCTS[p]["name"]
-            if not pid:
+            pids, name = open_now.get(p, []), engine.PRODUCTS[p]["name"]
+            if not pids:
                 print(f"{name}: κλειστό")
                 continue
-            _, ram, zram = engine.memory(pid)
+            _, ram, zram = engine.memory_of(pids)
             h = engine.health(p)
-            print(f"{name}: {ram} MB RAM, {zram} MB συμπιεσμένα" + (f", {h['fps']} FPS" if h else "") + (f", {h['vram']} GB μνήμη κάρτας" if h and h["vram"] else ""))
+            print(f"{name}{f' ({len(pids)} ανοιχτά)' if len(pids) > 1 else ''}: {ram} MB RAM, {zram} MB συμπιεσμένα" + (f", {h['fps']} FPS" if h else "") + (f", {h['vram']} GB μνήμη κάρτας" if h and h["vram"] else ""))
         return 0
     if cmd == "preset":
         if not args:

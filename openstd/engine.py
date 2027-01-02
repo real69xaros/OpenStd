@@ -39,6 +39,7 @@ FFlagDebugGraphicsPreferVulkan FFlagDebugSkyGray FFlagHandleAltEnterFullscreenMa
 FIntFRMMaxGrassDistance FIntFRMMinGrassDistance FIntGrassMovementReducedMotionFactor""".split())
 MESH_DISTANCES = {"": 2000, "L12": 1500, "L23": 1000, "L34": 500}
 KEEP_LOGS = 10
+MANY = ("studio",)   # Roblox itself allows several Studios at once, but one game
 
 
 class Problem(Exception):
@@ -59,25 +60,36 @@ def _product(pid):
     return next((p for p, v in PRODUCTS.items() if any(a.endswith(f"MacOS/{v['exe']}") for a in args)), None)
 
 
-_known = {}
-
-
 def running_all():
-    """{product: process id} for what is open, whichever launcher started it. Looks through every process only when it has to."""
-    if len(_known) < len(PRODUCTS) or any(_product(pid) != p for p, pid in _known.items()):
-        found = {}
-        for pid in sorted(int(d) for d in os.listdir("/proc") if d.isdigit()):
-            if (p := _product(pid)) and p not in found:
-                found[p] = pid
-        _known.clear()
-        _known.update(found)
-    return dict(_known)
+    """{product: [process ids, oldest first]} for what is open, whichever launcher started it."""
+    found = {}
+    for pid in sorted(int(d) for d in os.listdir("/proc") if d.isdigit()):
+        if p := _product(pid):
+            found.setdefault(p, []).append(pid)
+    return found
 
 
 def running(product):
     """The process id of an open Roblox or Studio, or None."""
-    pid = _known.get(product)
-    return pid if pid and _product(pid) == product else running_all().get(product)
+    return next(iter(running_all().get(product, [])), None)
+
+
+def _parent(pid):
+    try:
+        return int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def started_by(product, launcher):
+    """The open program that came from this launch, when there may be others of the same kind."""
+    for pid in running_all().get(product, []):
+        up = pid
+        while up > 1 and up != launcher:
+            up = _parent(up)
+        if up == launcher:
+            return pid
+    return None
 
 
 def memory(pid):
@@ -92,6 +104,10 @@ def memory(pid):
     except (OSError, ValueError, IndexError):
         pass
     return out.get("RssAnon", 0), out.get("VmRSS", 0), out.get("VmSwap", 0)
+
+
+def memory_of(pids):
+    return tuple(map(sum, zip((0, 0, 0), *map(memory, pids))))
 
 
 # ---- the macOS environment and Roblox itself
@@ -607,13 +623,13 @@ def swap_free():
 
 
 def free_now(product):
-    pid = running(product)
-    if not pid:
+    pids = running_all().get(product)
+    if not pids:
         raise Problem(f"Το {PRODUCTS[product]['name']} δεν είναι ανοιχτό.")
-    before = memory(pid)[1]
-    if not Trimmer(pid).reclaim(1500):
+    before = memory_of(pids)[1]
+    if not all([Trimmer(pid).reclaim(1500) for pid in pids]):
         raise Problem("Ο πυρήνας δεν επιτρέπει τον καθαρισμό.")
-    return before, memory(pid)[1]
+    return before, memory_of(pids)[1]
 
 
 # ---- history, only if the user turned it on
@@ -632,14 +648,19 @@ HEALTH = re.compile(r"health: (\d+) fps, slowest second (\d+), longest pause (\d
 
 
 def health(product):
-    """What Roblox last reported about itself, every five seconds."""
-    logs = sorted(paths.LOGS.glob(f"{product}-*.log"))
-    if not logs or time.time() - logs[-1].stat().st_mtime > 30:
+    """What Roblox last reported about itself, every five seconds. With several open, the one drawing most: the one in use."""
+    now = time.time()
+    seen = [h for f in paths.LOGS.glob(f"{product}-*.log") if now - f.stat().st_mtime <= 30 and (h := _health(f))]
+    if not seen:
         return None
+    return {**max(seen, key=lambda h: h["fps"]), "vram": round(sum(h["vram"] for h in seen), 1)}
+
+
+def _health(log):
     hits = []
     for tail in (32_000, 400_000):   # the last line is nearly always close to the end
-        with open(logs[-1], "rb") as f:
-            f.seek(max(0, os.path.getsize(logs[-1]) - tail))
+        with open(log, "rb") as f:
+            f.seek(max(0, os.path.getsize(log) - tail))
             if hits := HEALTH.findall(f.read().decode(errors="replace")):
                 break
     if not hits:
@@ -701,13 +722,14 @@ class JoinWatch:
         return "" if "Replicator created" in self.text else None
 
 
-def claim(product, wait=0):
-    """The lock a launch holds from its first step until Roblox has closed; None when another one has it."""
+def claim(product, wait=0, shared=False):
+    """The lock a launch holds from its first step until Roblox has closed; None when another one has it.
+    Several Studios share it, so whoever gets it alone knows that no other is open."""
     paths.RUN.mkdir(parents=True, exist_ok=True, mode=0o700)
     lock, until = open(paths.RUN / f"{product}.lock", "w"), time.monotonic() + wait
     while True:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(lock, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
             return lock
         except OSError:
             if time.monotonic() >= until:
@@ -731,27 +753,62 @@ def sweep(product):
                 pass
 
 
+def enter(product):
+    """(start lock, lock, alone). The start lock is released once the program runs, so launches take turns."""
+    name = PRODUCTS[product]["name"]
+    if product not in MANY:
+        if running(product):
+            raise Problem(f"Το {name} είναι ήδη ανοιχτό.")
+        if not (lock := claim(product, wait=5)):   # the other program may be sweeping up
+            raise Problem(f"Το {name} είναι ήδη ανοιχτό ή ξεκινάει.")
+        return None, lock, True
+    start = claim(f"{product}-start", wait=30)
+    if not start:
+        raise Problem(f"Ένα άλλο {name} ξεκινάει ακόμα. Δοκίμασε ξανά σε λίγο.")
+    if lock := claim(product):
+        return start, lock, not running(product)
+    if lock := claim(product, wait=8, shared=True):   # one that is closing holds it alone for a moment
+        return start, lock, False
+    start.close()
+    raise Problem(f"Το {name} που είναι ανοιχτό ξεκίνησε με παλιότερο OpenStd. Κλείσ' το και άνοιξέ το ξανά μία φορά.")
+
+
+def leave(product, lock):
+    """Tidy up after a program closed. With several Studios only the last one does, as they share the sign-in."""
+    if product in MANY:
+        lock.close()
+        lock = claim(product)
+        if not lock or running(product):
+            return
+    sweep(product)
+    lock_login(product)
+    lock.close()
+
+
 def run(product, link="", say=print):
     """Everything from the click to Roblox closing. Returns its exit code."""
     name = PRODUCTS[product]["name"]
-    if running(product):
-        raise Problem(f"Το {name} είναι ήδη ανοιχτό.")
-    lock = claim(product, wait=5)   # the other program may be sweeping up
-    if not lock:
-        raise Problem(f"Το {name} είναι ήδη ανοιχτό ή ξεκινάει.")
+    if link.startswith("roblox-studio-auth:") and running(product) and (have := installed(product)):
+        # a sign-in finished in the browser belongs to the Studio that asked; launching the bundle hands it over
+        return subprocess.run([str(paths.ROSEMARY), "run", str(app_dir(product, have[0])), link], env=environment(Settings(), product),
+                              stdin=subprocess.DEVNULL).returncode
+    start, lock, alone = enter(product)
     s = Settings()
     if product == "player" and (profile := s.for_place(place_of(link))):
         say(f"Προφίλ για αυτό το place: {profile}")
-    ensure_prefix(say)
-    app = update(product, say)
-    write_roblox_settings(s, product, app)
+    if alone or not (have := installed(product)):
+        ensure_prefix(say)
+        app = update(product, say)
+        write_roblox_settings(s, product, app)
+    else:   # the files an open Studio is using stay as they are
+        app = app_dir(product, have[0])
     unlock_login(product)
     v = s.values[product]
     for folder in (paths.LOGS, paths.CACHE):
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     for old in sorted(paths.LOGS.glob(f"{product}-*.log"))[:-KEEP_LOGS + 1]:
         old.unlink(missing_ok=True)
-    log = paths.LOGS / f"{product}-{time.strftime('%Y%m%d-%H%M%S')}.log"
+    log = paths.LOGS / f"{product}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.log"
     cmd = [str(paths.ROSEMARY), "run", str(app / "Contents/MacOS" / PRODUCTS[product]["exe"])] + ([link] if link else [])
     if v["wrapper"].strip():
         import shlex
@@ -766,7 +823,7 @@ def run(product, link="", say=print):
     join = JoinWatch(log) if product == "player" and link else None
 
     def stop(*_):
-        pid = running(product)
+        pid = child and started_by(product, child.pid)
         if pid:
             os.kill(pid, signal.SIGTERM)
 
@@ -775,6 +832,9 @@ def run(product, link="", say=print):
     try:
         with open(os.open(log, os.O_WRONLY | os.O_CREAT, 0o600), "wb") as out:
             child = subprocess.Popen(cmd, env=environment(s, product), stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+        if start:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            start.close()
         if v.get("small_window"):
             threading.Thread(target=shrink_window, args=(product, log), daemon=True).start()
         while child.poll() is None:
@@ -786,7 +846,7 @@ def run(product, link="", say=print):
                     if answer:
                         say(answer)
                 s.load()
-                pid = running(product)
+                pid = started_by(product, child.pid)
                 if not pid or not s.get(product, "trim"):
                     trimmer = None
                     continue
@@ -798,8 +858,7 @@ def run(product, link="", say=print):
                 if may_trim(product):
                     trimmer.step(s.get(product, "trim_mb"))
     finally:
-        sweep(product)
-        lock_login(product)
+        leave(product, lock)
         if s.keep_history and product == "player":
             remember(log)
     if child.returncode not in (0, -signal.SIGTERM, 128 + signal.SIGTERM):

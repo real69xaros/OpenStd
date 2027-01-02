@@ -1,4 +1,5 @@
 """Run with: python3 -m unittest discover tests"""
+import fcntl
 import json
 import os
 import stat
@@ -154,13 +155,37 @@ class LaunchTest(unittest.TestCase):
     def test_running_survives_a_reused_process_id(self):
         names = {7: "player"}
         with mock.patch.object(engine, "_product", names.get), mock.patch.object(engine.os, "listdir", return_value=["7", "9", "self"]):
-            engine._known.clear()
-            self.assertEqual(engine.running_all(), {"player": 7})
+            self.assertEqual(engine.running_all(), {"player": [7]})
             names.clear()
             names[9] = "player"
             self.assertEqual(engine.running("player"), 9)
             names.clear()
             self.assertIsNone(engine.running("player"))
+
+    def test_each_launch_finds_its_own_studio(self):
+        parents = {20: 10, 21: 11, 10: 1, 11: 1}
+        with mock.patch.object(engine, "running_all", return_value={"studio": [20, 21]}), mock.patch.object(engine, "_parent", parents.get):
+            self.assertEqual((engine.started_by("studio", 10), engine.started_by("studio", 11)), (20, 21))
+            self.assertIsNone(engine.started_by("studio", 12))
+
+    def test_many_studios_but_one_game(self):
+        with mock.patch.object(engine, "running", return_value=None), mock.patch.object(engine, "sweep") as sweep, \
+                mock.patch.object(engine, "lock_login") as login:
+            start, one, alone = engine.enter("studio")
+            self.assertTrue(alone)
+            fcntl.flock(one, fcntl.LOCK_SH)   # what run() does once it is up
+            start.close()
+            start, two, alone = engine.enter("studio")
+            self.assertFalse(alone)
+            start.close()
+            engine.leave("studio", one)
+            login.assert_not_called()
+            engine.leave("studio", two)
+            login.assert_called_once()
+            sweep.assert_called_once()
+            _, game, _ = engine.enter("player")
+            with game, mock.patch.object(engine, "claim", lambda p, wait=0: None), self.assertRaises(engine.Problem):
+                engine.enter("player")
 
     def test_nothing_is_swept_while_the_other_program_starts(self):
         with mock.patch.object(engine, "running_all", return_value={}), mock.patch.object(engine.subprocess, "run") as stop:

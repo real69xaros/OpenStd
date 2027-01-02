@@ -99,6 +99,7 @@ class Card(Gtk.Box):
     def __init__(self, win, product):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["panel"], hexpand=True)
         self.win, self.product, self.child, self.text = win, product, None, ""
+        self.before = []   # what was open when the last launch started
         self.append(label(NAMES[product], "name"))
         self.state = label("", "state", ellipsize=3)
         self.append(self.state)
@@ -122,8 +123,9 @@ class Card(Gtk.Box):
         self.append(row)
 
     def start(self, link=""):
-        if self.child or engine.running(self.product):
-            self.win.toast(f"Το {NAMES[self.product]} είναι ήδη ανοιχτό.")
+        self.before = engine.running_all().get(self.product, [])
+        if self.child or self.before and self.product not in engine.MANY:
+            self.win.toast(f"Το {NAMES[self.product]} {'ξεκινάει ήδη' if self.child else 'είναι ήδη ανοιχτό'}.")
             return
         env = {**{k: v for k, v in os.environ.items() if k != "GSK_RENDERER"}, "PYTHONPATH": str(Path(__file__).parent.parent), "PYTHONUNBUFFERED": "1"}
         try:   # a process of its own: closing this window does not close Roblox
@@ -142,7 +144,7 @@ class Card(Gtk.Box):
         for line in child.stdout:
             last = line.strip() or last
             GLib.idle_add(self.say, last)
-        GLib.idle_add(self.ended, child.wait(), last)
+        GLib.idle_add(self.ended, child, child.wait(), last)
 
     def say(self, text):
         if engine.running(self.product) and not text.startswith("Ξεκινάω"):
@@ -150,8 +152,9 @@ class Card(Gtk.Box):
         self.text = text
         self.win.tick()
 
-    def ended(self, code, last):
-        self.child = None
+    def ended(self, child, code, last):
+        if self.child is child:
+            self.child = None
         if code:
             self.win.toast(last or "Κάτι πήγε στραβά. Δες τα logs.")
         self.win.tick()
@@ -166,8 +169,11 @@ class Card(Gtk.Box):
             GLib.idle_add(self.win.toast, text)
         threading.Thread(target=work, daemon=True).start()
 
-    def tick(self, pid):
-        _, ram, zram = engine.memory(pid) if pid else (0, 0, 0)
+    def tick(self, pids):
+        pid, many = bool(pids), self.product in engine.MANY
+        if many and set(pids) - set(self.before):   # the last launch is up, so another may start
+            self.child = None
+        _, ram, zram = engine.memory_of(pids)
         h = engine.health(self.product) if pid else None
         if pid:
             self.graph.data.append((ram, zram))
@@ -177,10 +183,11 @@ class Card(Gtk.Box):
         self.numbers["ram"].set_label(gb(ram) if pid else "–")
         self.numbers["fps"].set_label(str(h["fps"]) if h else "–")
         self.numbers["vram"].set_label(str(h["vram"]).replace(".", ",") if h and h["vram"] else "–")
-        self.state.set_label("Ανοιχτό" + (f", {gb(zram)} GB συμπιεσμένα" if zram > 100 else "") if pid else self.text if self.child else "Κλειστό")
+        self.state.set_label((f"{len(pids)} ανοιχτά" if len(pids) > 1 else "Ανοιχτό") + (f", {gb(zram)} GB συμπιεσμένα" if zram > 100 else "") if pid else self.text if self.child else "Κλειστό")
         (self.state.add_css_class if pid else self.state.remove_css_class)("on")
-        self.launch.set_label("Είναι ανοιχτό" if pid else "Ξεκινάει…" if self.child else f"Άνοιξε {NAMES[self.product]}")
-        self.launch.set_sensitive(not pid and not self.child)
+        self.launch.set_label("Είναι ανοιχτό" if pid and not many else "Ξεκινάει…" if self.child
+                              else f"Άνοιξε {'κι άλλο ' if pid else ''}{NAMES[self.product]}")
+        self.launch.set_sensitive(not self.child and (many or not pid))
         self.free.set_sensitive(bool(pid))
 
 
@@ -505,7 +512,7 @@ class Window(Adw.ApplicationWindow):
         self.reload()
         open_now = engine.running_all()
         for p, c in self.cards.items():
-            c.tick(open_now.get(p))
+            c.tick(open_now.get(p, []))
         both = len(open_now) == len(PRODUCTS)
         v = self.s.values["studio"]
         slow = both and (v["background_fps"] == 0 or v["background_fps"] > 15)
